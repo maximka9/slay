@@ -36,6 +36,7 @@ function formatTime(seconds: number) {
 
 export function VideoPlayerModal({ category, nominee, onClose }: { category: Category; nominee: Nominee; onClose: () => void }) {
   const [videoIndex, setVideoIndex] = useState(0);
+  const [retry, setRetry] = useState(0);
   const [transition, setTransition] = useState<Transition | null>(null);
   const [completed, setCompleted] = useState(false);
   const [playing, setPlaying] = useState(false);
@@ -59,6 +60,7 @@ export function VideoPlayerModal({ category, nominee, onClose }: { category: Cat
   const returnFocus = useRef<HTMLElement | null>(document.activeElement instanceof HTMLElement ? document.activeElement : null);
   const videos = nominee.videos ?? [];
   const currentVideo = videos[videoIndex];
+  const clipUrl = currentVideo?.src;
   const isImage = videos.length === 0;
   const hasPlaylist = videos.length > 1;
   const muted = sound.muted || sound.volume === 0;
@@ -129,7 +131,7 @@ export function VideoPlayerModal({ category, nominee, onClose }: { category: Cat
 
   const seekTo = useCallback((seconds: number) => {
     const player = videoRef.current;
-    if (!player || !Number.isFinite(player.duration)) return;
+    if (!player || !Number.isFinite(player.duration) || !Number.isFinite(seconds)) return;
     const target = Math.min(player.duration, Math.max(0, seconds));
     player.currentTime = target;
     setCurrentTime(target);
@@ -177,8 +179,7 @@ export function VideoPlayerModal({ category, nominee, onClose }: { category: Cat
     setError('');
     setVideoReady(false);
     setAutoplayBlocked(false);
-    player.load();
-    void player.play().catch(() => setAutoplayBlocked(true));
+    setRetry(value => value + 1);
   }, []);
 
   useEffect(() => {
@@ -228,13 +229,56 @@ export function VideoPlayerModal({ category, nominee, onClose }: { category: Cat
   }, []);
 
   useEffect(() => {
-    if (closing || !currentVideo || transition || completed) return;
     const player = videoRef.current;
-    if (!player) return;
+    if (!player || closing || !clipUrl || transition || completed) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let localUrl: string | undefined;
     setVideoReady(false);
-    player.load();
-    void player.play().then(() => setAutoplayBlocked(false)).catch(() => setAutoplayBlocked(true));
-  }, [closing, completed, currentVideo, transition, videoIndex]);
+    setBuffering(false);
+    setAutoplayBlocked(false);
+
+    async function start(video: HTMLVideoElement, url: string) {
+      let source = url;
+      if (new URL(url, location.href).origin === location.origin) {
+        try {
+          // A range-capable server sends one byte. Pages may return the whole MP4
+          // instead. Reuse that same response for local seeking without another GET.
+          const response = await fetch(url, { signal, headers: { Range: 'bytes=0-0' } });
+          if (response.status === 200) {
+            const blob = await response.blob();
+            if (signal.aborted) return;
+            if (blob.size && !blob.type.startsWith('text/')) {
+              localUrl = URL.createObjectURL(blob);
+              source = localUrl;
+            }
+          } else {
+            await response.body?.cancel();
+          }
+        } catch {
+          // A failed probe must not block native playback.
+        }
+      }
+      if (signal.aborted) return;
+      video.src = source;
+      try {
+        await video.play();
+      } catch (reason) {
+        if (!signal.aborted && reason instanceof DOMException && reason.name === 'NotAllowedError') {
+          setAutoplayBlocked(true);
+        }
+      }
+    }
+
+    void start(player, clipUrl);
+    return () => {
+      controller.abort();
+      player.pause();
+      player.removeAttribute('src');
+      player.load();
+      if (localUrl) URL.revokeObjectURL(localUrl);
+    };
+  }, [closing, completed, clipUrl, transition, videoIndex, retry]);
 
   useEffect(() => {
     if (!transition || transition.paused) return;
@@ -342,7 +386,7 @@ export function VideoPlayerModal({ category, nominee, onClose }: { category: Cat
             : completed ? <div className="video-intermission completed" role="status"><span>{hasPlaylist ? 'ПЛЕЙЛИСТ ЗАВЕРШЁН' : 'РОЛИК ЗАКОНЧИЛСЯ'}</span><h3>{nominee.name}</h3><button onClick={restart}><RefreshCcw /> Смотреть ещё раз</button></div>
               : <div className="video-frame" style={frameSize ? { width: frameSize.width, height: frameSize.height } : undefined}>
                 {/* Свои элементы управления вместо встроенных: звук, перемотка и полный экран всегда синхронизированы с кнопками. */}
-                <video key={currentVideo?.src} ref={videoRef} src={currentVideo?.src} poster={nominee.media?.src} preload="metadata" playsInline
+                <video key={currentVideo?.src} ref={videoRef} poster={nominee.media?.src} preload="metadata" playsInline
                   onClick={togglePlay} onDoubleClick={toggleFullscreen}
                   onLoadedMetadata={event => {
                     const player = event.currentTarget;
@@ -352,12 +396,12 @@ export function VideoPlayerModal({ category, nominee, onClose }: { category: Cat
                     setDuration(Number.isFinite(player.duration) ? player.duration : 0);
                   }}
                   onDurationChange={event => setDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0)}
-                  onTimeUpdate={event => setCurrentTime(event.currentTarget.currentTime)}
+                  onTimeUpdate={event => { if (!event.currentTarget.seeking) setCurrentTime(event.currentTarget.currentTime); }}
                   onLoadedData={() => setVideoReady(true)}
                   onCanPlay={() => { setVideoReady(true); setBuffering(false); }}
                   onPlaying={() => { setVideoReady(true); setBuffering(false); }}
                   onWaiting={() => setBuffering(true)}
-                  onSeeked={() => { setVideoReady(true); setBuffering(false); }}
+                  onSeeked={event => { setCurrentTime(event.currentTarget.currentTime); setVideoReady(true); setBuffering(false); }}
                   onVolumeChange={event => {
                     const player = event.currentTarget;
                     setSound(current => current.volume === player.volume && current.muted === player.muted ? current : { volume: player.volume, muted: player.muted });
