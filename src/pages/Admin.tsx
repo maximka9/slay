@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
-  Check,
   Download,
   LockKeyhole,
   Play,
@@ -955,8 +954,8 @@ export function Admin() {
               <span className="eyebrow">ЧАТТЕР ГОДА</span>
               <h2>ВПИСАННЫЕ НИКИ</h2>
               <p>
-                Ники появляются сами, когда зрители их вписывают. Побеждает ник
-                с наибольшим числом учтённых голосов. Голосовать за себя нельзя.
+                Ники появляются сами, когда зрители их вписывают. При равенстве на первом месте
+                побеждают все лидеры. Голосовать за себя нельзя.
                 Снятый ник не участвует в подсчёте, и за него больше нельзя
                 проголосовать. Ники, за которые сейчас никто не голосует,
                 скрыты. Один зритель может вписать ник не больше 2 раз. После закрытия можно перенести все учтённые голоса или исправить один в таблице голосов.
@@ -1329,9 +1328,7 @@ export function Admin() {
                       )}
                       {problem.nominationId &&
                         problem.nominationId !== 'custom-award' &&
-                        ['winner_missing', 'unresolved_tie'].includes(
-                          problem.code,
-                        ) && (
+                        problem.code === 'winner_missing' && (
                           <button
                             disabled={busy !== ''}
                             onClick={async () => {
@@ -1408,7 +1405,7 @@ export function Admin() {
                     ) : (
                       visible.map((entry) => (
                         <div
-                          className={`result-bar ${entry.isWinner && !results?.dirty ? 'winner' : ''} ${entry.isTie ? 'tie' : ''}`}
+                          className={`result-bar ${entry.isWinner && !results?.dirty ? 'winner' : ''}`}
                           key={entry.candidateId}
                         >
                           <span>
@@ -1416,8 +1413,8 @@ export function Admin() {
                             {entry.candidateName}
                             {entry.isTie
                               ? results?.dirty
-                                ? ' · АРХИВНАЯ НИЧЬЯ'
-                                : ' · НИЧЬЯ'
+                                ? ' · АРХИВНОЕ ПЕРВОЕ МЕСТО'
+                                : ' · ДЕЛИТ ПЕРВОЕ МЕСТО'
                               : entry.isWinner
                                 ? results?.dirty
                                   ? ' · АРХИВНЫЙ ЛИДЕР'
@@ -1432,34 +1429,6 @@ export function Admin() {
                             />
                           </i>
                           <strong>{entry.voteCount}</strong>
-                          {entry.isTie === 1 && (
-                            <button
-                              disabled={busy !== ''}
-                              onClick={async () => {
-                                const reason = await dialog.prompt(
-                                  'Основание выбора победителя при ничьей:',
-                                );
-                                if (reason)
-                                  void act(
-                                    `tie-${id}`,
-                                    () =>
-                                      mutation(
-                                        '/api/admin/results/resolve-tie',
-                                        'POST',
-                                        csrf,
-                                        {
-                                          nominationId: id,
-                                          candidateId: entry.candidateId,
-                                          reason,
-                                        },
-                                      ),
-                                    'Ничья разрешена.',
-                                  );
-                              }}
-                            >
-                              <Check size={14} /> Выбрать
-                            </button>
-                          )}
                         </div>
                       ))
                     )}

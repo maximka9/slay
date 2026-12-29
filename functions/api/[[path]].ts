@@ -66,7 +66,6 @@ async function route(context: ApiContext): Promise<Response> {
     if (method === 'PATCH' && path.startsWith('/api/admin/candidates/')) return updateCandidate(request, env, param(path.slice('/api/admin/candidates/'.length)));
     if (method === 'POST' && path === '/api/admin/voting/status') return updateVotingStatus(request, env);
     if (method === 'POST' && path === '/api/admin/results/finalize') return finalizeResults(request, env);
-    if (method === 'POST' && path === '/api/admin/results/resolve-tie') return resolveTie(request, env);
     if (method === 'POST' && path === '/api/admin/results/no-winner') return markNoWinner(request, env);
     if (method === 'POST' && path === '/api/admin/results/publish') return publishResults(request, env);
     const voteAction = path.match(/^\/api\/admin\/votes\/(\d+)\/(exclude|restore)$/);
@@ -697,7 +696,7 @@ async function finalizeResults(request: Request, env: Env) {
         SELECT nomination_id, SUM(CASE WHEN position = 1 AND vote_count > 0 THEN 1 ELSE 0 END) AS leader_count FROM ranked GROUP BY nomination_id
       )
       SELECT ?, r.nomination_id, r.candidate_id, r.vote_count, r.position,
-        CASE WHEN r.position = 1 AND r.vote_count > 0 AND l.leader_count = 1 THEN 1 ELSE 0 END,
+        CASE WHEN r.position = 1 AND r.vote_count > 0 THEN 1 ELSE 0 END,
         CASE WHEN r.position = 1 AND r.vote_count > 0 AND l.leader_count > 1 THEN 1 ELSE 0 END, 0
       FROM ranked r JOIN leaders l ON l.nomination_id = r.nomination_id
     `).bind(snapshotId),
@@ -707,26 +706,6 @@ async function finalizeResults(request: Request, env: Env) {
     env.DB.prepare('INSERT INTO moderation_actions (action, details, created_at, admin_twitch_user_id) VALUES (?, ?, ?, ?)').bind('results_finalize', JSON.stringify({ snapshotId, revision }), timestamp, admin.twitchUserId),
   ]);
   return json({ ok: true, snapshotId, revision, results: await snapshotResults(env, snapshotId) });
-}
-
-async function resolveTie(request: Request, env: Env) {
-  const admin = await requireAdmin(request, env); requireCsrf(request, admin);
-  const payload = await body<{ nominationId?: string; candidateId?: string; reason?: string }>(request);
-  if (!payload.nominationId || !payload.candidateId || !payload.reason?.trim()) throw new ApiError(400, 'Укажите номинацию, победителя и основание.', 'tie_resolution_incomplete');
-  const snapshotId = await setting(env, 'current_snapshot_id');
-  const entry = await env.DB.prepare('SELECT is_tie FROM result_entries WHERE snapshot_id = ? AND nomination_id = ? AND candidate_id = ?').bind(snapshotId, payload.nominationId, payload.candidateId).first<{ is_tie: number }>();
-  if (!entry?.is_tie) throw new ApiError(409, 'Выбранный кандидат не участвует в текущей ничьей.', 'not_a_tie_candidate');
-  const timestamp = now();
-  await env.DB.batch([
-    env.DB.prepare('UPDATE result_entries SET is_winner = 0, is_tie = 0 WHERE snapshot_id = ? AND nomination_id = ?').bind(snapshotId, payload.nominationId),
-    env.DB.prepare('UPDATE result_entries SET is_winner = 1 WHERE snapshot_id = ? AND nomination_id = ? AND candidate_id = ?').bind(snapshotId, payload.nominationId, payload.candidateId),
-    env.DB.prepare(`INSERT INTO tie_resolutions (snapshot_id, nomination_id, candidate_id, reason, resolved_at, admin_twitch_user_id)
-      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(snapshot_id, nomination_id) DO UPDATE SET candidate_id = excluded.candidate_id, reason = excluded.reason, resolved_at = excluded.resolved_at, admin_twitch_user_id = excluded.admin_twitch_user_id`)
-      .bind(snapshotId, payload.nominationId, payload.candidateId, payload.reason.trim(), timestamp, admin.twitchUserId),
-    env.DB.prepare('DELETE FROM ceremony_exceptions WHERE snapshot_id = ? AND nomination_id = ?').bind(snapshotId, payload.nominationId),
-    env.DB.prepare('INSERT INTO moderation_actions (action, details, created_at, admin_twitch_user_id) VALUES (?, ?, ?, ?)').bind('tie_resolve', JSON.stringify(payload), timestamp, admin.twitchUserId),
-  ]);
-  return json({ ok: true });
 }
 
 async function markNoWinner(request: Request, env: Env) {
@@ -774,32 +753,30 @@ async function ceremonyReadiness(env: Env, request: Request) {
     return { ready: false, snapshotId: null, problems, winners: [], noWinners: [] };
   }
   if (await setting(env, 'results_dirty') === '1') problems.push({ nominationId: null, nominationTitle: null, code: 'results_dirty', message: 'Результаты изменились и требуют повторной фиксации.' });
+  // Unresolved ties from older snapshots have only is_tie set. Preserve past manual decisions.
   const result = await env.DB.prepare(`SELECT n.id AS nominationId, n.title AS nominationTitle,
-    SUM(CASE WHEN e.is_winner = 1 THEN 1 ELSE 0 END) AS winnerCount,
-    SUM(CASE WHEN e.is_tie = 1 THEN 1 ELSE 0 END) AS tieCount,
-    MAX(CASE WHEN e.is_winner = 1 THEN e.candidate_id END) AS winnerCandidateId,
-    MAX(CASE WHEN e.is_winner = 1 THEN c.image_url END) AS winnerImageUrl,
-    MAX(CASE WHEN e.is_winner = 1 THEN c.enabled END) AS winnerEnabled,
-    MAX(x.status) AS exceptionStatus
+    e.candidate_id AS candidateId, c.name, c.image_url AS imageUrl, c.enabled, x.status AS exceptionStatus
     FROM nominations n
     LEFT JOIN result_entries e ON e.nomination_id = n.id AND e.snapshot_id = ?
+      AND (e.is_winner = 1 OR e.is_tie = 1)
     LEFT JOIN candidates c ON c.id = e.candidate_id
     LEFT JOIN ceremony_exceptions x ON x.nomination_id = n.id AND x.snapshot_id = ?
-    WHERE n.enabled = 1 AND n.id <> 'custom-award' GROUP BY n.id ORDER BY n.sort_order`).bind(snapshotId, snapshotId).all<Record<string, unknown>>();
+    WHERE n.enabled = 1 AND n.id <> 'custom-award'
+    ORDER BY n.sort_order, c.sort_order`).bind(snapshotId, snapshotId).all<Record<string, unknown>>();
+  const leaders: Record<string, unknown>[] = [];
   for (const row of result.results) {
     const nominationId = String(row.nominationId), nominationTitle = String(row.nominationTitle);
-    if (Number(row.tieCount) > 0) {
-      problems.push({ nominationId, nominationTitle, code: 'unresolved_tie', message: `${nominationTitle}: ничья не разрешена.` });
-      continue;
-    }
     if (row.exceptionStatus === 'no_winner') continue;
-    if (Number(row.winnerCount) !== 1) {
+    if (!row.candidateId) {
       problems.push({ nominationId, nominationTitle, code: 'winner_missing', message: `${nominationTitle}: победитель не определён.` });
       continue;
     }
-    if (!row.winnerCandidateId || Number(row.winnerEnabled) !== 1) problems.push({ nominationId, nominationTitle, code: 'winner_invalid', message: `${nominationTitle}: победитель отсутствует в актуальном списке кандидатов.` });
-    else if (!String(row.winnerImageUrl ?? '').trim()) problems.push({ nominationId, nominationTitle, code: 'winner_image_missing', message: `${nominationTitle}: у победителя нет изображения.` });
-    else if (!await ceremonyMediaAvailable(String(row.winnerImageUrl), request)) problems.push({ nominationId, nominationTitle, code: 'winner_image_unavailable', message: `${nominationTitle}: изображение победителя недоступно.` });
+    const { candidateId, name, imageUrl } = row;
+    leaders.push({ nominationId, candidateId, name, imageUrl });
+    const label = `${nominationTitle} — ${name}`;
+    if (Number(row.enabled) !== 1) problems.push({ nominationId, nominationTitle, code: 'winner_invalid', message: `${label}: кандидат отключён.` });
+    else if (!String(imageUrl ?? '').trim()) problems.push({ nominationId, nominationTitle, code: 'winner_image_missing', message: `${label}: нет изображения.` });
+    else if (!await ceremonyMediaAvailable(String(imageUrl), request)) problems.push({ nominationId, nominationTitle, code: 'winner_image_unavailable', message: `${label}: изображение недоступно.` });
   }
   const customEnabled = await env.DB.prepare("SELECT enabled FROM nominations WHERE id = 'custom-award'").first<{ enabled: number }>();
   const customWinner = customEnabled?.enabled === 1 ? await env.DB.prepare(`SELECT s.twitch_user_id AS candidateId,
@@ -809,9 +786,7 @@ async function ceremonyReadiness(env: Env, request: Request) {
   if (customEnabled?.enabled === 1 && !customWinner) {
     problems.push({ nominationId: 'custom-award', nominationTitle: 'Ваша номинация', code: 'custom_award_selection_missing', message: 'Ваша номинация: выберите предложение для вручения.' });
   }
-  const winners = problems.length ? [] : (await env.DB.prepare(`SELECT e.nomination_id AS nominationId, e.candidate_id AS candidateId,
-    c.name, c.image_url AS imageUrl FROM result_entries e JOIN candidates c ON c.id = e.candidate_id
-    WHERE e.snapshot_id = ? AND e.is_winner = 1 ORDER BY e.nomination_id`).bind(snapshotId).all()).results;
+  const winners = problems.length ? [] : leaders;
   if (!problems.length && customWinner) winners.push({ nominationId: 'custom-award', ...await readShowcase(env), ...customWinner });
   const noWinners = problems.length ? [] : (await env.DB.prepare(`SELECT x.nomination_id AS nominationId, n.title, x.reason
     FROM ceremony_exceptions x JOIN nominations n ON n.id = x.nomination_id
@@ -862,7 +837,7 @@ async function publishResults(request: Request, env: Env) {
 
 async function snapshotResults(env: Env, snapshotId: string) {
   const rows = await env.DB.prepare(`SELECT e.nomination_id AS nominationId, n.title AS nominationTitle, e.candidate_id AS candidateId,
-    c.name AS candidateName, c.image_url AS imageUrl, e.vote_count AS voteCount, e.rank, e.is_winner AS isWinner,
+    c.name AS candidateName, c.image_url AS imageUrl, e.vote_count AS voteCount, e.rank, (e.is_winner = 1 OR e.is_tie = 1) AS isWinner,
     e.is_tie AS isTie, e.published FROM result_entries e JOIN nominations n ON n.id = e.nomination_id
     JOIN candidates c ON c.id = e.candidate_id WHERE e.snapshot_id = ? ORDER BY n.sort_order, e.rank, c.sort_order`).bind(snapshotId).all();
   return rows.results;
@@ -900,7 +875,7 @@ async function publicResults(env: Env) {
   if (!snapshotId || !Number.isFinite(publicationCycle)) return json({ published: false, nominations: [] });
   const rows = await env.DB.prepare(`SELECT e.nomination_id AS nominationId, n.title AS nominationTitle, n.description,
     e.candidate_id AS candidateId, c.name AS candidateName, c.image_url AS imageUrl,
-    e.vote_count AS voteCount, e.rank, e.is_winner AS isWinner
+    e.vote_count AS voteCount, e.rank, (e.is_winner = 1 OR e.is_tie = 1) AS isWinner
     FROM result_entries e JOIN nominations n ON n.id = e.nomination_id JOIN candidates c ON c.id = e.candidate_id
     JOIN result_publications p ON p.snapshot_id = e.snapshot_id AND p.nomination_id = e.nomination_id
       AND p.publication_cycle = ?

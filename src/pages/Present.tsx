@@ -1,3 +1,4 @@
+import './SharedWinners.css';
 import { AudienceAwards, type AwardCard } from '../components/AudienceAwards';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
@@ -48,12 +49,23 @@ export function Present() {
     api<{ ready: boolean; winners: CeremonyWinner[]; noWinners: NoWinner[]; problems: CeremonyProblem[] }>('/api/admin/ceremony').then(result => {
       if (!result.ready) { setReadinessProblems(result.problems); return; }
       const next = structuredClone(awards);
-      for (const winner of result.winners) {
-        const category = next.categories.find(item => item.id === winner.nominationId);
-        if (!category) continue;
-        const nominee = category.nominees.find(item => item.id === winner.candidateId);
-        if (nominee) category.winnerId = nominee.id;
-        else category.winner = { id: winner.candidateId, name: winner.name, awardTitle: winner.awardTitle, mentions: winner.mentions, authorLogin: winner.authorLogin, media: winner.imageUrl ? { src: winner.imageUrl, alt: winner.name } : undefined };
+      for (const category of next.categories) {
+        const leaders = result.winners.filter(w => w.nominationId === category.id).map((w): Nominee => {
+          const local = category.nominees.find(item => item.id === w.candidateId);
+          return {
+            ...local, id: w.candidateId, name: w.name, awardTitle: w.awardTitle,
+            mentions: w.mentions, authorLogin: w.authorLogin,
+            media: local?.media ?? (w.imageUrl ? { src: w.imageUrl, alt: w.name } : undefined),
+          };
+        });
+        if (!leaders.length) continue;
+        category.winnerId = null;
+        if (leaders.length === 1) category.winner = leaders[0];
+        else {
+          category.sharedWinners = leaders;
+          // The reveal belongs to this exact set, even after a recount.
+          category.winner = { id: 'shared-' + JSON.stringify(leaders.map(w => w.id).sort()), name: 'Победители' };
+        }
       }
       for (const item of result.noWinners) {
         const category = next.categories.find(entry => entry.id === item.nominationId);
@@ -83,7 +95,7 @@ function PresentStage({ config, rehearsal = false }: { config: AwardsConfig; reh
     const next = createScenes(config)[current + 1];
     const nextCategory = next && config.categories.find(c => c.id === next.categoryId);
     if (!nextCategory) return;
-    const sources = [...nextCategory.nominees, ...(nextCategory.winner ? [nextCategory.winner] : [])]
+    const sources = [...nextCategory.nominees, ...(nextCategory.sharedWinners ?? (nextCategory.winner ? [nextCategory.winner] : []))]
       .map(nominee => nominee.media?.src)
       .filter((src): src is string => Boolean(src));
     for (const src of new Set(sources)) { const image = new Image(); image.decoding = 'async'; image.src = src; }
@@ -217,7 +229,17 @@ function PresentStage({ config, rehearsal = false }: { config: AwardsConfig; reh
         {scene.type === 'cover' && <div className="present-cover"><div><div className="eyebrow"><span className="status-dot" /> ЭТО НАШ ГОД. ЭТО НАША ПРЕМИЯ.</div><h1 className="hero-title"><span>CAMCA63</span><span className="outlined">AWARDS</span><span className="year">2026</span></h1><div className="hero-tagline">ИТОГИ ГОДА <span> / </span> ВЫБОР КОМЬЮНИТИ</div><button className="button primary" onClick={advance}>Начать церемонию <ArrowRight size={19} /></button></div><Trophy /></div>}
         {scene.type === 'program' && <div className="program-scene"><div className="eyebrow">ПРОГРАММА ЦЕРЕМОНИИ</div><h1 className="sport-title">{config.categories.length} НОМИНАЦИЙ. <em>НАШ ГОД.</em></h1><p>Люди, игры и моменты, которые сделали этот год особенным.</p><div className="program-grid">{config.categories.map((c, i) => <button key={c.id} onClick={() => jump(scenes.findIndex(s => s.categoryId === c.id))}><span className="program-number">{number(i + 1)}</span><CategoryIcon name={c.icon} /><span>{c.title}</span><ArrowUpRightIcon /></button>)}</div></div>}
         {scene.type === 'nominees' && category && nomineeScene(category)}
-        {scene.type === 'winner' && category && <div className={`winner-scene ${revealed ? 'is-revealed' : ''}`}><div className="winner-effects" aria-hidden="true">{Array.from({ length: 12 }, (_, i) => <i key={i} />)}<span /></div><div className="winner-heading"><div className="eyebrow">ВЫБОР КОМЬЮНИТИ <span>/ {number(config.categories.indexOf(category) + 1)}</span></div><h1 className="sport-title">{category.title}</h1></div>{revealed && winner && category.kind === 'custom' && winner.mentions?.length && winner.media
+        {scene.type === 'winner' && category && <div className={`winner-scene ${revealed ? 'is-revealed' : ''}`}><div className="winner-effects" aria-hidden="true">{Array.from({ length: 12 }, (_, i) => <i key={i} />)}<span /></div><div className="winner-heading"><div className="eyebrow">ВЫБОР КОМЬЮНИТИ <span>/ {number(config.categories.indexOf(category) + 1)}</span></div><h1 className="sport-title">{category.title}</h1></div>{revealed && category.sharedWinners
+          ? <div className="shared-winners" data-testid="winner-result">
+              <span className="eyebrow">ДЕЛЯТ ПЕРВОЕ МЕСТО</span>
+              <div className="shared-grid">
+                {category.sharedWinners.map(person => <div key={person.id}>
+                  <MediaView nominee={person} contain />
+                  <strong>{person.name}</strong>
+                </div>)}
+              </div>
+            </div>
+          : revealed && winner && category.kind === 'custom' && winner.mentions?.length && winner.media
           ? <AudienceAwards awardTitle={winner.awardTitle || category.title} recipient={winner.name} imageUrl={winner.media.src}
               authorLogin={winner.authorLogin} mentions={winner.mentions} />
           : revealed && winner ? <div className="winner-result" data-testid="winner-result"><div className={`winner-photo ${!winner.media ? 'text-only' : ''}`}>{winner.media ? <MediaView nominee={winner} contain={category.kind === 'chatter' || category.kind === 'poster'} playable /> : <Trophy small />}<div className="winner-seal"><TrophyIcon size={24} /></div></div><div className="winner-copy"><span className="winner-label"><TrophyIcon size={18} /> {winner.awardTitle || 'ПОБЕДИТЕЛЬ 2026'}</span><h2>{winner.name}</h2><p>{winner.description || 'Этот момент — твой. Эта награда — от комьюнити.'}</p>{winner.authorLogin && <span className="winner-author">Предложил: @{winner.authorLogin}</span>}<span className="winner-signature">CAMCA63 AWARDS / ВЫБОР КОМЬЮНИТИ</span></div></div> : <div className="winner-waiting"><Trophy small /><p className="reveal-tease">{phase === 'revealing' ? 'И ПОБЕДИТЕЛЕМ СТАНОВИТСЯ…' : 'КОМУ ДОСТАНЕТСЯ НАГРАДА?'}</p><button className="button primary reveal-button" onClick={reveal} disabled={phase === 'revealing'}><TrophyIcon size={20} />{phase === 'revealing' ? 'Момент триумфа…' : 'Объявить победителя'}<span className="keycap">↵</span></button>{phase === 'idle' && <button className="skip-button" onClick={() => jump(current + 1)}>Пропустить сцену</button>}</div>}</div>}

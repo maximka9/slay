@@ -18,6 +18,7 @@ export type Category = {
   icon: 'message' | 'sparkles' | 'gamepad' | 'zap' | 'glass' | 'chef' | 'play' | 'smile' | 'package' | 'flame';
   nominees: Nominee[];
   winnerId: string | null;
+  sharedWinners?: Nominee[];
   /** Для категорий без списка кандидатов, например «Чаттер года». */
   winner?: Nominee | null;
   votes?: Record<string, number>;

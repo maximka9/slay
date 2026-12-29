@@ -1,0 +1,19 @@
+.shared-winners {
+  position: relative; z-index: 1; width: 100%; flex: 1; min-height: 0;
+  display: flex; flex-direction: column; justify-content: safe center; gap: 2vh;
+  overflow-y: auto; padding: 2vh 0; text-align: center;
+}
+.shared-winners .eyebrow { justify-content: center; color: var(--cyan); }
+.shared-grid {
+  display: grid; gap: 2vh 2vw; width: 100%;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(225px, 19vw)), 1fr));
+}
+.shared-grid > div { min-width: 0; background: #161128; border: 1px solid #9c64ff88; position: relative; }
+.shared-grid img, .shared-grid .media-placeholder {
+  width: 100%; object-fit: contain; height: clamp(130px, 33vh, 430px); background: #090813;
+}
+.shared-grid:has(> :nth-child(5)) img { height: 18vh; }
+.shared-grid strong {
+  display: block; padding: 1.4vh 12px; overflow-wrap: anywhere;
+  font: italic 900 clamp(19px, min(2.2vw, 3.8vh), 40px)/1.15 'Exo 2', sans-serif;
+}
