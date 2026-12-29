@@ -794,7 +794,7 @@ export function Admin() {
               <Play size={24} />{' '}
               <span>
                 <b>Начать репетицию</b>
-                <small>Доступна всегда, реальные итоги скрыты</small>
+                <small>Реальные итоги или текущие лидеры без публикации</small>
               </span>
             </a>
             {readiness?.ready ? (

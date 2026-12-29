@@ -23,30 +23,66 @@ type CeremonyWinner = { nominationId: string; candidateId: string; name: string;
 type CeremonyProblem = { nominationId: string | null; nominationTitle: string | null; code: string; message: string };
 type NoWinner = { nominationId: string; title: string; reason: string };
 
+type CeremonyResult = { ready: boolean; winners: CeremonyWinner[]; noWinners: NoWinner[]; problems: CeremonyProblem[] };
+type RehearsalEntry = {
+  nominationId: string; candidateId: string; candidateName: string; imageUrl: string; voteCount: number;
+};
+type RehearsalData = {
+  readiness: CeremonyResult; snapshot: { id: string } | null; dirty: boolean;
+  entries: (RehearsalEntry & { isWinner: number })[]; liveEntries: RehearsalEntry[];
+  customAward: (AwardCard & { authorLogin: string; mentions?: AwardCard[] }) | null;
+};
+
+function rehearsalResults(data: RehearsalData): CeremonyResult {
+  // Use the exact ceremony payload when available, including explicit no-winner decisions.
+  if (data.readiness.ready) return data.readiness;
+  const counts = new Map<string, number>();
+  for (const e of data.liveEntries) {
+    counts.set(e.nominationId, Math.max(counts.get(e.nominationId) ?? 0, e.voteCount));
+  }
+  const leaders = data.snapshot && !data.dirty
+    ? data.entries.filter(e => e.isWinner === 1)
+    : data.liveEntries.filter(e => e.voteCount > 0 && e.voteCount === counts.get(e.nominationId));
+  const winners: CeremonyWinner[] = leaders.map(e => ({
+    nominationId: e.nominationId, candidateId: e.candidateId, name: e.candidateName, imageUrl: e.imageUrl,
+  }));
+  const custom = data.customAward;
+  if (custom) winners.push({
+    nominationId: 'custom-award', candidateId: 'preview-' + custom.authorLogin,
+    name: custom.recipient, awardTitle: custom.awardTitle, authorLogin: custom.authorLogin,
+    imageUrl: custom.imageUrl, mentions: custom.mentions,
+  });
+  return { ready: true, winners, noWinners: [], problems: [] };
+}
+
 export function Present() {
+  const [params] = useSearchParams();
+  const rehearsal = params.get('rehearsal') === '1';
+  return <PresentationLoader key={rehearsal ? 'rehearsal' : 'ceremony'} rehearsal={rehearsal} />;
+}
+
+function PresentationLoader({ rehearsal }: { rehearsal: boolean }) {
   const auth = useAuth();
   const [config, setConfig] = useState<AwardsConfig | null>(null);
   const [loadError, setLoadError] = useState('');
   const [readinessProblems, setReadinessProblems] = useState<CeremonyProblem[]>([]);
-  const rehearsal = new URLSearchParams(window.location.search).get('rehearsal') === '1';
+  const [preliminary, setPreliminary] = useState(false);
   useEffect(() => {
     if (auth.loading) return;
     if (!auth.authenticated || !auth.isAdmin) {
       if (import.meta.env.DEV) setConfig(awards);
       return;
     }
-    if (rehearsal) {
-      const rehearsalConfig = structuredClone(awards);
-      for (const category of rehearsalConfig.categories) {
-        category.winnerId = null;
-        category.winner = category.kind === 'custom'
-          ? { id: `rehearsal-${category.id}`, name: 'ПОЛУЧАТЕЛЬ НАГРАДЫ', awardTitle: 'ДЕМОНСТРАЦИОННАЯ НАГРАДА', authorLogin: 'автор_предложения', description: 'Репетиционный результат' }
-          : { id: `rehearsal-${category.id}`, name: 'ДЕМОНСТРАЦИОННЫЙ ПОБЕДИТЕЛЬ', description: 'Репетиционный результат без раскрытия реальных итогов' };
-      }
-      setConfig(rehearsalConfig);
-      return;
-    }
-    api<{ ready: boolean; winners: CeremonyWinner[]; noWinners: NoWinner[]; problems: CeremonyProblem[] }>('/api/admin/ceremony').then(result => {
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
+    const load = rehearsal
+      ? api<RehearsalData>('/api/admin/results', options).then(data => {
+          if (!controller.signal.aborted) setPreliminary(!data.snapshot || data.dirty);
+          return rehearsalResults(data);
+        })
+      : api<CeremonyResult>('/api/admin/ceremony', options);
+    load.then(result => {
+      if (controller.signal.aborted) return;
       if (!result.ready) { setReadinessProblems(result.problems); return; }
       const next = structuredClone(awards);
       for (const category of next.categories) {
@@ -58,7 +94,13 @@ export function Present() {
             media: local?.media ?? (w.imageUrl ? { src: w.imageUrl, alt: w.name } : undefined),
           };
         });
-        if (!leaders.length) continue;
+        if (!leaders.length) {
+          if (rehearsal) {
+            category.winnerId = null;
+            category.winner = null;
+          }
+          continue;
+        }
         category.winnerId = null;
         if (leaders.length === 1) category.winner = leaders[0];
         else {
@@ -72,17 +114,20 @@ export function Present() {
         if (category) category.winner = { id: `no-winner-${item.nominationId}`, name: 'Без победителя', description: item.reason };
       }
       setConfig(next);
-    }).catch(error => setLoadError(error instanceof Error ? error.message : 'Не удалось загрузить результаты церемонии.'));
+    }).catch(error => {
+      if (!controller.signal.aborted) setLoadError(error instanceof Error ? error.message : 'Не удалось загрузить результаты церемонии.');
+    });
+    return () => controller.abort();
   }, [auth.authenticated, auth.isAdmin, auth.loading, rehearsal]);
   if (auth.loading || (auth.authenticated && auth.isAdmin && !config && !loadError && !readinessProblems.length)) return <main className="present-access"><Trophy small /><h1>Подготавливаем церемонию</h1></main>;
-  if (!auth.authenticated && !import.meta.env.DEV) return <main className="present-access"><Trophy small /><h1>Режим церемонии защищён</h1><p>Войдите через Twitch-аккаунт владельца канала.</p><a className="button primary" href={auth.loginUrl('/present')}>Войти через Twitch</a></main>;
+  if (!auth.authenticated && !import.meta.env.DEV) return <main className="present-access"><Trophy small /><h1>Режим церемонии защищён</h1><p>Войдите через Twitch-аккаунт владельца канала.</p><a className="button primary" href={auth.loginUrl(rehearsal ? '/present?rehearsal=1' : '/present')}>Войти через Twitch</a></main>;
   if (!auth.isAdmin && !import.meta.env.DEV) return <main className="present-access"><Trophy small /><h1>Доступ запрещён</h1><p>Управлять церемонией может только camca63.</p><Link className="button outline" to="/">На главную</Link></main>;
   if (loadError) return <main className="present-access"><Trophy small /><h1>Результаты недоступны</h1><p>{loadError}</p><div className="access-actions"><Link className="button outline" to="/admin"><ArrowLeft size={17} /> Назад</Link><button className="button primary" onClick={() => window.location.reload()}>Повторить</button></div></main>;
   if (readinessProblems.length) return <main className="present-access"><Trophy small /><h1>Церемония не готова</h1><ul className="ceremony-problems">{readinessProblems.map(problem => <li key={`${problem.code}-${problem.nominationId ?? 'global'}`}>{problem.message}</li>)}</ul><div className="access-actions"><Link className="button outline" to="/admin"><ArrowLeft size={17} /> Назад</Link><Link className="button primary" to="/admin">Исправить в админ-панели</Link><Link className="button outline" to="/present?rehearsal=1">Открыть репетицию</Link></div></main>;
-  return <PresentStage config={config ?? awards} rehearsal={rehearsal} />;
+  return <PresentStage config={config ?? awards} rehearsal={rehearsal} preliminary={preliminary} />;
 }
 
-function PresentStage({ config, rehearsal = false }: { config: AwardsConfig; rehearsal?: boolean }) {
+function PresentStage({ config, rehearsal, preliminary }: { config: AwardsConfig; rehearsal: boolean; preliminary: boolean }) {
   const navigate = useNavigate();
   const scenes = createScenes(config);
   const [params, setParams] = useSearchParams();
@@ -138,7 +183,11 @@ function PresentStage({ config, rehearsal = false }: { config: AwardsConfig; reh
     transitionLock.current = Date.now() + 420;
     setSceneTransition('out');
     sceneTimer.current = setTimeout(() => {
-      setParams({ scene: String(next + 1) });
+      setParams(previous => {
+        const updated = new URLSearchParams(previous);
+        updated.set('scene', String(next + 1));
+        return updated;
+      });
       window.requestAnimationFrame(() => setSceneTransition('idle'));
     }, window.matchMedia('(prefers-reduced-motion: reduce)').matches || lowEffects ? 20 : 240);
   }, [lowEffects, phase, sceneTransition, scenes.length, setParams]);
@@ -159,7 +208,7 @@ function PresentStage({ config, rehearsal = false }: { config: AwardsConfig; reh
   const reveal = useCallback(() => {
     if (!category || scene.type !== 'winner' || revealed || phase === 'revealing') return;
     const winner = getWinner(category);
-    if (!winner) { setNotice(rehearsal ? 'Репетиция: реальный победитель не загружен.' : 'Победитель не определён в зафиксированных результатах. Вернитесь в админ-панель.'); return; }
+    if (!winner) { setNotice(rehearsal ? 'Пока нет результата. Можно пропустить сцену.' : 'Победитель не определён в зафиксированных результатах. Вернитесь в админ-панель.'); return; }
     setNotice(''); setPhase('revealing');
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     revealTimer.current = setTimeout(() => {
@@ -167,7 +216,7 @@ function PresentStage({ config, rehearsal = false }: { config: AwardsConfig; reh
       setNotice('');
       setPhase('idle');
     }, reduced || lowEffects ? 150 : 2000);
-  }, [category, scene.type, revealed, phase, lowEffects]);
+  }, [category, scene.type, revealed, phase, lowEffects, rehearsal]);
   const closeSettings = () => { setSettings(false); setConfirmReset(false); requestAnimationFrame(() => settingsButton.current?.focus()); };
   const exitCeremony = useCallback(async () => {
     clearTimeout(revealTimer.current);
@@ -221,7 +270,7 @@ function PresentStage({ config, rehearsal = false }: { config: AwardsConfig; reh
 
   const winner = category ? getWinner(category) : undefined;
   return <div className={`presentation ${lowEffects ? 'low-effects' : ''} ${clean ? 'clean-mode' : ''} ${phase} scene-transition-${sceneTransition} ${rehearsal ? 'rehearsal-mode' : ''}`}>
-    {rehearsal && <div className="rehearsal-banner">РЕПЕТИЦИЯ · РЕАЛЬНЫЕ ИТОГИ НЕ ПОКАЗЫВАЮТСЯ</div>}
+    {rehearsal && <div className="rehearsal-banner">РЕПЕТИЦИЯ · {preliminary ? 'ПРОМЕЖУТОЧНЫЙ ПОДСЧЁТ' : 'РЕАЛЬНЫЕ ИТОГИ'}</div>}
     <header className="present-header"><Brand /><span className="present-header-label">{scene.type === 'final' ? 'ДО ВСТРЕЧИ НА СТРИМАХ' : 'ИТОГИ ГОДА · ВЫБОР КОМЬЮНИТИ'}</span><span className="edition">2026 <span className="status-dot" /></span></header>
     <main className="scene-viewport" aria-label={`Сцена ${current + 1} из ${scenes.length}`}>
       <div className="scene-transition-wipe" aria-hidden="true" />
@@ -242,6 +291,10 @@ function PresentStage({ config, rehearsal = false }: { config: AwardsConfig; reh
           : revealed && winner && category.kind === 'custom' && winner.mentions?.length && winner.media
           ? <AudienceAwards awardTitle={winner.awardTitle || category.title} recipient={winner.name} imageUrl={winner.media.src}
               authorLogin={winner.authorLogin} mentions={winner.mentions} />
+          : rehearsal && !winner ? <div className="winner-waiting">
+              <p className="reveal-tease">{category.kind === 'custom' ? 'Награда ещё не выбрана' : 'Победитель не определён'}</p>
+              <button className="button outline" onClick={() => jump(current + 1)}>Пропустить сцену</button>
+            </div>
           : revealed && winner ? <div className="winner-result" data-testid="winner-result"><div className={`winner-photo ${!winner.media ? 'text-only' : ''}`}>{winner.media ? <MediaView nominee={winner} contain={category.kind === 'chatter' || category.kind === 'poster'} playable /> : <Trophy small />}<div className="winner-seal"><TrophyIcon size={24} /></div></div><div className="winner-copy"><span className="winner-label"><TrophyIcon size={18} /> {winner.awardTitle || 'ПОБЕДИТЕЛЬ 2026'}</span><h2>{winner.name}</h2><p>{winner.description || 'Этот момент — твой. Эта награда — от комьюнити.'}</p>{winner.authorLogin && <span className="winner-author">Предложил: @{winner.authorLogin}</span>}<span className="winner-signature">CAMCA63 AWARDS / ВЫБОР КОМЬЮНИТИ</span></div></div> : <div className="winner-waiting"><Trophy small /><p className="reveal-tease">{phase === 'revealing' ? 'И ПОБЕДИТЕЛЕМ СТАНОВИТСЯ…' : 'КОМУ ДОСТАНЕТСЯ НАГРАДА?'}</p><button className="button primary reveal-button" onClick={reveal} disabled={phase === 'revealing'}><TrophyIcon size={20} />{phase === 'revealing' ? 'Момент триумфа…' : 'Объявить победителя'}<span className="keycap">↵</span></button>{phase === 'idle' && <button className="skip-button" onClick={() => jump(current + 1)}>Пропустить сцену</button>}</div>}</div>}
         {scene.type === 'final' && <div className="final-scene"><div className="eyebrow">CAMCA63 AWARDS / 2026</div><h1 className="hero-title"><span>ЭТО БЫЛ</span><span className="outlined">НАШ ГОД.</span></h1><p>Спасибо каждому, кто был частью camca63.</p><span className="final-signoff">ДО ВСТРЕЧИ НА СТРИМАХ <span>↗</span></span><div className="final-actions"><Link to="/" className="button outline"><ArrowLeft size={17} /> На главную</Link>{config.ceremonyPublished && <Link to="/results" className="button primary">Итоги церемонии <ArrowRight size={17} /></Link>}</div></div>}
       </div>
