@@ -1,3 +1,4 @@
+import { percentLabel } from '../components/WinnerDetails';
 import { AudienceAwards, type AwardCard } from '../components/AudienceAwards';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -173,14 +174,11 @@ function formatDateTime(value: string | null | undefined) {
   return value ? new Date(value).toLocaleString('ru-RU') : 'нет данных';
 }
 
-function compactFinalEntries(entries: ResultEntry[], expanded: boolean) {
+function compactEntries<T extends { voteCount: number }>(entries: T[], expanded: boolean) {
   if (expanded) return entries;
-  const firstThree = entries.slice(0, 3);
-  const boundary = firstThree[firstThree.length - 1];
-  if (!boundary || boundary.voteCount <= 0) return firstThree;
-  return entries.filter(
-    (entry, index) => index < 3 || entry.rank === boundary.rank,
-  );
+  const second = entries.find(entry => entry.voteCount < entries[0].voteCount)?.voteCount;
+  const boundary = Math.min(second ?? Infinity, entries[2]?.voteCount ?? Infinity);
+  return entries.filter((entry, index) => index < 3 || (entry.voteCount > 0 && entry.voteCount >= boundary));
 }
 
 function auditSubject(action: AuditAction) {
@@ -1408,7 +1406,8 @@ export function Admin() {
               {groupedResults.map(([id, rawEntries]) => {
                 const entries = [...rawEntries].sort((a, b) => a.rank - b.rank);
                 const allZero = entries.every((entry) => entry.voteCount === 0);
-                const visible = compactFinalEntries(
+                const total = entries.reduce((sum, e) => sum + e.voteCount, 0);
+                const visible = compactEntries(
                   entries,
                   expandedFinal.has(id),
                 );
@@ -1460,7 +1459,7 @@ export function Admin() {
                               }}
                             />
                           </i>
-                          <strong>{entry.voteCount}</strong>
+                          <strong>{entry.voteCount} · {percentLabel(total ? 100 * entry.voteCount / total : 0)}</strong>
                         </div>
                       ))
                     )}
@@ -1607,9 +1606,7 @@ export function Admin() {
                 (a, b) => b.voteCount - a.voteCount,
               );
               const allZero = entries.every((entry) => entry.voteCount === 0);
-              const visible = expandedLive.has(id)
-                ? entries
-                : entries.slice(0, 3);
+              const visible = compactEntries(entries, expandedLive.has(id));
               const maximum = Math.max(
                 1,
                 ...entries.map((entry) => entry.voteCount),
@@ -1657,17 +1654,13 @@ export function Admin() {
                           </i>
                           <strong>
                             {entry.voteCount} ·{' '}
-                            {Number(entry.percent ?? 0).toLocaleString(
-                              'ru-RU',
-                              { maximumFractionDigits: 1 },
-                            )}
-                            %
+                            {percentLabel(entry.percent ?? 0)}
                           </strong>
                         </div>
                       );
                     })
                   )}
-                  {entries.length > 3 && (
+                  {(expandedLive.has(id) || entries.length > visible.length) && (
                     <button
                       className="compact-toggle"
                       onClick={() =>

@@ -1,3 +1,4 @@
+import type { PlacedEntry } from '../data/awards';
 import './WinnerDetails.css';
 
 const captions: Record<string, string> = {
@@ -15,12 +16,20 @@ export function winnerCaption(categoryId: string, leaders: { id: string; name: s
   return captions[categoryId] ?? '';
 }
 
-export function ChatterSecond({ names, photo }: { names: string[]; photo?: string }) {
-  return <div className="chatter-second">
+export function percentLabel(value: number) {
+  return (Math.round(value * 100) / 100).toLocaleString('ru-RU') + '%';
+}
+
+export function SecondPlace({ entries, photo }: { entries: PlacedEntry[]; photo?: string }) {
+  return <section className="second-place">
     {photo && <img src={photo} alt="Иллюстрация к второму месту в номинации «Чаттер года»" />}
     <div>
-      <span>{names.length > 1 ? 'Делят второе место' : 'Второе место'}</span>
-      <strong>{names.join(' · ')}</strong>
+      <span>{entries.length > 1 ? 'Делят второе место' : 'Второе место'}</span>
+      {entries.map(entry => <div key={entry.id} className="runner">
+        {!photo && entry.imageUrl && <img src={entry.imageUrl} alt="" />}
+        <strong>{entry.name}</strong>
+        <b>{percentLabel(entry.percent)}</b>
+      </div>)}
     </div>
-  </div>;
+  </section>;
 }

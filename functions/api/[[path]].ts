@@ -882,10 +882,8 @@ async function ceremonyResults(request: Request, env: Env) {
   await requireAdmin(request, env);
   const result = await ceremonyReadiness(env, request);
   if (!result.ready || !result.snapshotId) return json(result);
-  const second = await env.DB.prepare(`SELECT c.name FROM result_entries e JOIN candidates c ON c.id = e.candidate_id
-    WHERE e.snapshot_id = ? AND e.nomination_id = 'chatter' AND e.rank = 2 AND e.vote_count > 0
-    ORDER BY c.sort_order`).bind(result.snapshotId).all<{ name: string }>();
-  return json({ ...result, secondNames: second.results.map(row => row.name),
+  // The presenter needs the full denominator, including votes below second place.
+  return json({ ...result, entries: await snapshotResults(env, result.snapshotId),
     secondPhoto: await setting(env, 'chatter_second_photo') });
 }
 

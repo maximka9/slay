@@ -1,4 +1,4 @@
-import { ChatterSecond, winnerCaption } from '../components/WinnerDetails';
+import { SecondPlace, winnerCaption, percentLabel } from '../components/WinnerDetails';
 import { AudienceAwards, type AwardCard } from '../components/AudienceAwards';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -39,8 +39,9 @@ export function Results() {
     const winners = nomination.entries.filter(entry => entry.isWinner);
     const winnerEntry = winners[0];
     const caption = winners.length ? winnerCaption(nomination.id, winners.map(nomineeFor)) : '';
-    const secondNames = nomination.id === 'chatter' && winners.length
-      ? nomination.entries.filter(e => e.rank === 2 && e.votes > 0).map(e => e.name) : [];
+    const second = nomination.entries.filter(e => e.rank === 2 && e.votes > 0).map(e => ({
+      id: e.candidateId, name: e.name, percent: e.percent, imageUrl: e.imageUrl || nomineeFor(e).media?.src,
+    }));
     if (nomination.id === 'custom-award' && winnerEntry) {
       return <section className="result-category" key={nomination.id}>
         <h2>{nomination.title}</h2>
@@ -56,13 +57,13 @@ export function Results() {
           <div>
             <span className="eyebrow"><TrophyIcon size={17} /> ПОБЕДИТЕЛЬ</span>
             <h3>{entry.name}</h3>
-            <p>{votesLabel(entry.votes)} · {entry.percent.toLocaleString('ru-RU')}%</p>
+            <p>{votesLabel(entry.votes)} · {percentLabel(entry.percent)}</p>
           </div>
         </div>
       )) : <p className="result-pending">Без победителя</p>}
       {caption && <p className="result-caption">{caption}</p>}
-      {secondNames.length > 0 && <ChatterSecond names={secondNames} photo={nomination.secondPhoto} />}
-      <h3 className="nominees-label">Итоговый рейтинг · {votesLabel(nomination.totalVotes)}</h3><div className="published-ranking">{nomination.entries.map(entry => <div key={entry.candidateId} className={entry.isWinner ? 'winner' : ''}><b>{entry.rank}</b><span>{entry.name}</span><i><em style={{ width: `${entry.percent}%` }} /></i><strong>{entry.votes} · {entry.percent.toLocaleString('ru-RU')}%</strong></div>)}</div>
+      {winners.length > 0 && second.length > 0 && <SecondPlace entries={second} photo={nomination.secondPhoto} />}
+      <h3 className="nominees-label">Итоговый рейтинг · {votesLabel(nomination.totalVotes)}</h3><div className="published-ranking">{nomination.entries.map(entry => <div key={entry.candidateId} className={entry.isWinner ? 'winner' : ''}><b>{entry.rank}</b><span>{entry.name}</span><i><em style={{ width: `${entry.percent}%` }} /></i><strong>{entry.votes} · {percentLabel(entry.percent)}</strong></div>)}</div>
       <div className="archive-nominees">{nomination.entries.map((entry, index) => <NomineeCard nominee={nomineeFor(entry)} category={staticCategory} index={index} key={entry.candidateId} playable onOpen={nominee => setViewer({ category: staticCategory, nominee })} />)}</div>
     </section>;
   })}</main>{viewer && <VideoPlayerModal category={viewer.category} nominee={viewer.nominee} onClose={() => setViewer(null)} />}</Layout>;

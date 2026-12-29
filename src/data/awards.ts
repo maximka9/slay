@@ -1,7 +1,9 @@
 export type Media = { src: string; alt?: string; type?: 'image' | 'video'; poster?: string };
 export type VideoAsset = { src: string; label: string };
 export type AwardCard = { awardTitle: string; recipient: string; imageUrl: string };
+export type PlacedEntry = { id: string; name: string; percent: number; imageUrl?: string };
 export type Nominee = {
+  percent?: number;
   mentions?: AwardCard[];
   id: string;
   name: string;
@@ -19,7 +21,7 @@ export type Category = {
   nominees: Nominee[];
   winnerId: string | null;
   sharedWinners?: Nominee[];
-  secondPlace?: { names: string[]; photo?: string };
+  secondPlace?: { entries: PlacedEntry[]; photo?: string };
   /** Для категорий без списка кандидатов, например «Чаттер года». */
   winner?: Nominee | null;
   votes?: Record<string, number>;

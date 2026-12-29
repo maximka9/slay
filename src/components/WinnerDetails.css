@@ -1,19 +1,36 @@
-.chatter-second {
+.second-place {
   display: flex; align-items: center; gap: clamp(14px, 1.6vw, 30px);
   text-align: left; padding: 12px 18px 12px 12px; margin-top: clamp(14px, 3vh, 32px);
   border-left: 4px solid #c9b8ff; background: linear-gradient(110deg, #8272cf30, #8272cf08);
 }
-.chatter-second img {
+.second-place > img {
   flex: none; width: clamp(92px, 19vh, 210px); max-width: 39%;
   aspect-ratio: 1; object-fit: contain; background: white;
 }
-.chatter-second span { color: #d4ccff; font-size: 15px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; }
-.chatter-second strong { display: block; overflow-wrap: anywhere; font: italic 900 clamp(22px, 2.4vw, 42px)/1.15 'Exo 2', sans-serif; margin-top: 6px; }
+.second-place span { color: #d4ccff; font-size: 15px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; }
+.second-place strong { display: block; overflow-wrap: anywhere; font: italic 900 clamp(18px, 1.8vw, 32px)/1.15 'Exo 2', sans-serif; margin-top: 6px; }
 .with-second .winner-signature { margin-top: 2vh; }
 .with-second .winner-copy { min-width: 0; max-height: 100%; overflow-y: auto; }
 .with-second .winner-copy h2 { font-size: clamp(30px,min(4.5vw,7.5vh),80px); }
 .result-category > .result-caption { color: #eee8ff; margin: 18px 0; font-weight: 700; }
 @media (max-width: 800px) {
   .with-second .winner-copy { max-width: 100%; max-height: none; overflow: visible; }
-  .chatter-second span { font-size: 13px; letter-spacing: .06em; }
+  .second-place span { font-size: 13px; letter-spacing: .06em; }
+}
+
+.second-place > div { flex: 1; min-width: 0; }
+.runner { display: flex; gap: 12px; align-items: center; margin-top: 8px; }
+.runner img { width: min(8vw, 12vh); height: min(8vw, 12vh); object-fit: contain; flex: none; }
+.runner strong { margin: 0; flex: 1; min-width: 0; }
+.runner b, .winner-percent { white-space: nowrap; font-variant-numeric: tabular-nums; letter-spacing: 0; }
+.runner b { font-size: clamp(17px, 1.6vw, 28px); color: #decfff; }
+.winner-percent { color: #65fbed; font-size: clamp(22px, 2.3vw, 40px); }
+.winner-copy .winner-label { flex-wrap: wrap; }
+.with-second .winner-copy { width: 52%; }
+.shared-winners .second-place { width: min(100%, 850px); margin: 0 auto; }
+@media (max-width: 800px) {
+  .with-second .winner-copy { width: 100%; }
+  .runner { gap: 8px; flex-wrap: wrap; }
+  .runner strong { flex-basis: 110px; }
+  .runner img { width: 52px; height: 52px; }
 }
