@@ -1,3 +1,4 @@
+import { AudienceAwards, type AwardCard } from '../components/AudienceAwards';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -86,6 +87,8 @@ type AdminResults = {
   entries: ResultEntry[];
   liveEntries: LiveEntry[];
   customAward: {
+    imageUrl?: string;
+    mentions?: AwardCard[];
     awardTitle: string;
     recipient: string;
     authorLogin: string;
@@ -158,6 +161,7 @@ const auditLabels: Record<string, string> = {
   custom_award_excluded: 'Предложение исключено',
   custom_award_valid: 'Предложение восстановлено',
   candidate_create: 'Кандидат добавлен',
+  chatter_transfer: 'Исправлен выбор в «Чаттере года»',
   candidate_update: 'Кандидат изменён',
   nomination_update: 'Номинация изменена',
   chatter_free_input_on: 'Свободный ввод ника в «Чаттере» включён',
@@ -581,7 +585,62 @@ export function Admin() {
     // Ники, за которые никто сейчас не голосует (зритель передумал), не показываем — это просто мусор.
     .filter((candidate) => (candidate.totalVotes ?? 0) > 0 || candidate.enabled !== 1)
     .sort((a, b) => (b.enabled - a.enabled) || ((b.validVotes ?? 0) - (a.validVotes ?? 0)));
+  const chatterRanks = new Map(
+    Array.from(new Set(chatterCandidates.filter(c => c.enabled && c.validVotes).map(c => c.validVotes)))
+      .map((count, i) => [count, i + 1] as const),
+  );
   const readiness = results?.readiness;
+
+  const transfer = async (source: AdminCandidate, vote?: AdminVote) => {
+    const targets = candidates.filter(c => c.nominationId === 'chatter' && c.enabled === 1 && c.twitchLogin && c.id !== source.id)
+      .sort((a, b) => (b.validVotes ?? 0) - (a.validVotes ?? 0));
+    if (!targets.length) return setError('Других активных ников пока нет.');
+    const option = (c: AdminCandidate) => `@${c.twitchLogin} · ${votesLabel(c.validVotes ?? 0)}`;
+    const count = vote ? 1 : source.validVotes ?? 0;
+    const values = await dialog.form({
+      title: `Перенос от @${source.twitchLogin}`,
+      message: (vote ? `Выбор @${vote.login}. ` : 'Все учтённые голоса. ') +
+        'Ники принадлежат разным Twitch ID. Проверьте, за кого хотели проголосовать.',
+      fields: [
+        { type: 'select', name: 'target', label: 'Кому перенести', options: ['Выберите ник', ...targets.map(option)] },
+        { type: 'text', name: 'reason', label: 'Причина для журнала', required: true, maxLength: 240 },
+      ],
+      confirmLabel: 'Проверить',
+    });
+    if (!values) return;
+    const target = targets.find(c => option(c) === values.target);
+    if (!target) return setError('Выберите получателя голосов.');
+    const sourceCount = source.validVotes ?? 0, targetCount = target.validVotes ?? 0;
+    if (!await dialog.confirm(
+      `@${source.twitchLogin}: ${sourceCount} → ${sourceCount - count}. @${target.twitchLogin}: ${targetCount} → ${targetCount + count}. ` +
+      'Публикация скроется. Потребуется заново зафиксировать и опубликовать итоги.',
+      { title: `Перенести ${votesLabel(count)}?`, confirmLabel: 'Перенести', danger: true },
+    )) return;
+    void act('chatter-transfer', () => mutation('/api/admin/chatter/transfer', 'POST', csrf, {
+      from: source.id, to: target.id, voteId: vote?.id, sourceCount, targetCount, reason: values.reason,
+    }), 'Перенос записан в журнал. Заново зафиксируйте результаты.');
+  };
+
+  const importShowcase = async (file: File) => {
+    try {
+      if (file.size > 850000) throw new Error('Слишком большой файл наград.');
+      const data = JSON.parse(await file.text()) as AwardCard & { authorLogin: string; mentions: AwardCard[] };
+      const proposal = customProposals.find(p => p.status === 'valid' &&
+        p.login.toLowerCase() === data.authorLogin.toLowerCase() &&
+        p.awardTitle.trim().toLowerCase() === data.awardTitle.trim().toLowerCase());
+      if (!proposal) throw new Error('Нет действующего предложения с таким автором и названием.');
+      if (!Array.isArray(data.mentions) || data.mentions.length !== 3) throw new Error('Нужно три упоминания.');
+      const lines = data.mentions.map(m => `${m.awardTitle} — ${m.recipient}`).join(' · ');
+      if (!await dialog.confirm(`Достойны упоминания — ${lines}. Текущий выбор будет заменён, публикация скрыта до повторной фиксации и публикации.`,
+        { title: `${data.awardTitle} — ${data.recipient}`, confirmLabel: 'Сохранить четыре карточки' })) return;
+      void act('showcase', () => mutation('/api/admin/custom-awards/select', 'POST', csrf, {
+        twitchUserId: proposal.twitchUserId, awardTitle: data.awardTitle, recipient: data.recipient,
+        showcase: { imageUrl: data.imageUrl, mentions: data.mentions },
+      }), 'Карточки сохранены. Проверьте их и зафиксируйте результаты.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Не удалось прочитать файл наград.');
+    }
+  };
 
   return (
     <Layout>
@@ -823,6 +882,20 @@ export function Admin() {
               </button>
             </div>
           </div>
+          <div className="audience-import">
+            <label>Импорт итогов из JSON · победитель и 3 упоминания
+              <input type="file" accept=".json,application/json" disabled={busy !== '' || votingStatus !== 'closed'}
+                onChange={event => {
+                  const file = event.currentTarget.files?.[0];
+                  event.currentTarget.value = '';
+                  if (file) void importShowcase(file);
+                }} />
+            </label>
+            {votingStatus !== 'closed' && <p>Импорт доступен после закрытия голосования.</p>}
+            {results?.customAward?.mentions?.length === 3 && results.customAward.imageUrl &&
+              <AudienceAwards awardTitle={results.customAward.awardTitle} recipient={results.customAward.recipient}
+                imageUrl={results.customAward.imageUrl} mentions={results.customAward.mentions} />}
+          </div>
           {customProposals.length ? (
             <div className="custom-admin-list">
               {customProposals.map((proposal) => (
@@ -886,18 +959,18 @@ export function Admin() {
                 с наибольшим числом учтённых голосов. Голосовать за себя нельзя.
                 Снятый ник не участвует в подсчёте, и за него больше нельзя
                 проголосовать. Ники, за которые сейчас никто не голосует,
-                скрыты. Один зритель может вписать ник не больше 2 раз.
+                скрыты. Один зритель может вписать ник не больше 2 раз. После закрытия можно перенести все учтённые голоса или исправить один в таблице голосов.
               </p>
             </div>
           </div>
           {chatterCandidates.length ? (
             <div className="chatter-admin-list">
-              {chatterCandidates.map((candidate, index) => (
+              {chatterCandidates.map((candidate) => (
                 <article
                   key={candidate.id}
                   className={candidate.enabled === 1 ? undefined : 'is-hidden'}
                 >
-                  <span className="chatter-rank">{index + 1}</span>
+                  <span className="chatter-rank">{candidate.enabled ? chatterRanks.get(candidate.validVotes) ?? '—' : '—'}</span>
                   <span>
                     <b>{candidate.name}</b>
                     <small>@{candidate.twitchLogin}</small>
@@ -907,41 +980,45 @@ export function Admin() {
                       ? votesLabel(candidate.validVotes ?? 0)
                       : 'снят'}
                   </span>
-                  <button
-                    disabled={busy !== ''}
-                    onClick={async () => {
-                      const hide = candidate.enabled === 1;
-                      if (
-                        !await dialog.confirm(
-                          (hide
-                            ? 'Его голоса перестанут учитываться, а зрители не смогут за него проголосовать.'
-                            : 'Его учтённые голоса снова войдут в подсчёт.')
-                            + (candidateChangeNeedsWarning ? ' Результаты будут помечены неактуальными.' : ''),
-                          {
-                            title: hide
-                              ? `Снять @${candidate.twitchLogin} с номинации?`
-                              : `Вернуть @${candidate.twitchLogin} в номинацию?`,
-                            confirmLabel: hide ? 'Снять' : 'Вернуть',
-                            danger: hide,
-                          },
+                  <div className="chatter-controls">
+                    {candidate.enabled === 1 && (candidate.validVotes ?? 0) > 0 && votingStatus === 'closed' &&
+                      <button disabled={busy !== ''} onClick={() => void transfer(candidate)}>Перенести</button>}
+                    <button
+                      disabled={busy !== ''}
+                      onClick={async () => {
+                        const hide = candidate.enabled === 1;
+                        if (
+                          !await dialog.confirm(
+                            (hide
+                              ? 'Его голоса перестанут учитываться, а зрители не смогут за него проголосовать.'
+                              : 'Его учтённые голоса снова войдут в подсчёт.')
+                              + (candidateChangeNeedsWarning ? ' Результаты будут помечены неактуальными.' : ''),
+                            {
+                              title: hide
+                                ? `Снять @${candidate.twitchLogin} с номинации?`
+                                : `Вернуть @${candidate.twitchLogin} в номинацию?`,
+                              confirmLabel: hide ? 'Снять' : 'Вернуть',
+                              danger: hide,
+                            },
+                          )
                         )
-                      )
-                        return;
-                      void act(
-                        `candidate-${candidate.id}`,
-                        () =>
-                          mutation(
-                            `/api/admin/candidates/${encodeURIComponent(candidate.id)}`,
-                            'PATCH',
-                            csrf,
-                            { enabled: !hide },
-                          ),
-                        hide ? 'Ник снят с номинации.' : 'Ник возвращён в номинацию.',
-                      );
-                    }}
-                  >
-                    {candidate.enabled === 1 ? 'Снять' : 'Вернуть'}
-                  </button>
+                          return;
+                        void act(
+                          `candidate-${candidate.id}`,
+                          () =>
+                            mutation(
+                              `/api/admin/candidates/${encodeURIComponent(candidate.id)}`,
+                              'PATCH',
+                              csrf,
+                              { enabled: !hide },
+                            ),
+                          hide ? 'Ник снят с номинации.' : 'Ник возвращён в номинацию.',
+                        );
+                      }}
+                    >
+                      {candidate.enabled === 1 ? 'Снять' : 'Вернуть'}
+                    </button>
+                  </div>
                 </article>
               ))}
             </div>
@@ -1057,6 +1134,12 @@ export function Admin() {
                     </td>
                     <td>
                       <div className="table-actions">
+                        {votingStatus === 'closed' && vote.nominationId === 'chatter' && vote.status === 'valid' &&
+                          <button disabled={busy !== ''} onClick={() => {
+                            const source = chatterCandidates.find(c => c.id === vote.candidateId && c.enabled === 1);
+                            if (source) void transfer(source, vote);
+                            else setError('Сначала верните ник в номинацию или обновите список.');
+                          }}>Исправить ник</button>}
                         <button
                           className={vote.status === 'valid' ? 'danger' : 'restore'}
                           onClick={() => void moderateVote(vote, false)}
@@ -1161,14 +1244,14 @@ export function Admin() {
                   busy !== '' ||
                   votingStatus !== 'closed' ||
                   !results?.snapshot ||
-                  results.dirty
+                  results.dirty || !readiness?.ready
                 }
                 title={
                   votingStatus !== 'closed'
                     ? 'Сначала закройте голосование'
                     : !results?.snapshot || results?.dirty
                       ? 'Сначала зафиксируйте актуальные результаты'
-                      : undefined
+                      : !readiness?.ready ? 'Устраните замечания в проверке готовности' : undefined
                 }
                 onClick={async () => {
                   if (

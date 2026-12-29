@@ -61,6 +61,7 @@ async function route(context: ApiContext): Promise<Response> {
     const customAwardAction = path.match(/^\/api\/admin\/custom-awards\/([^/]+)$/);
     if (method === 'PATCH' && customAwardAction) return moderateCustomAward(request, env, param(customAwardAction[1]));
     if (method === 'PATCH' && path.startsWith('/api/admin/nominations/')) return updateNomination(request, env, param(path.slice('/api/admin/nominations/'.length)));
+    if (method === 'POST' && path === '/api/admin/chatter/transfer') return transferChatter(request, env);
     if (method === 'POST' && path === '/api/admin/candidates') return createCandidate(request, env);
     if (method === 'PATCH' && path.startsWith('/api/admin/candidates/')) return updateCandidate(request, env, param(path.slice('/api/admin/candidates/'.length)));
     if (method === 'POST' && path === '/api/admin/voting/status') return updateVotingStatus(request, env);
@@ -455,9 +456,40 @@ async function moderateCustomAward(request: Request, env: Env, twitchUserId: str
   return json({ ok: true, status: payload.status });
 }
 
+type Showcase = { imageUrl: string; mentions: { awardTitle: string; recipient: string; imageUrl: string }[] };
+
+function checkShowcase(input: Showcase): Showcase {
+  const invalid = () => new ApiError(400, 'Нужны три упоминания и четыре изображения WebP.', 'invalid_showcase');
+  const picture = (value: string) => {
+    const prefix = 'data:image/webp;base64,';
+    if (typeof value !== 'string' || value.length > 200000 || !value.startsWith(prefix)) throw invalid();
+    let raw: string;
+    try { raw = atob(value.slice(prefix.length)); } catch { throw invalid(); }
+    if (!raw.startsWith('RIFF') || raw.slice(8, 15) !== 'WEBPVP8') throw invalid();
+    return value;
+  };
+  if (!Array.isArray(input?.mentions) || input.mentions.length !== 3) throw invalid();
+  return {
+    imageUrl: picture(input.imageUrl),
+    mentions: input.mentions.map(item => ({
+      awardTitle: customAwardText(item?.awardTitle, 'Название награды', 80),
+      recipient: customAwardText(item?.recipient, 'Получатель', 120),
+      imageUrl: picture(item?.imageUrl),
+    })),
+  };
+}
+
+async function readShowcase(env: Env) {
+  const raw = await setting(env, 'custom_award_showcase');
+  return raw ? JSON.parse(raw) as Showcase : { imageUrl: '', mentions: [] };
+}
+
 async function selectCustomAward(request: Request, env: Env) {
   const admin = await requireAdmin(request, env); requireCsrf(request, admin);
-  const payload = await body<{ twitchUserId?: string; awardTitle?: string; recipient?: string }>(request);
+  const payload = await body<{ twitchUserId?: string; awardTitle?: string; recipient?: string; showcase?: Showcase }>(request);
+  const showcase = payload.showcase === undefined ? null : checkShowcase(payload.showcase);
+  if (showcase && await setting(env, 'voting_status') !== 'closed')
+    throw new ApiError(409, 'Сначала закройте голосование.', 'voting_must_be_closed');
   const twitchUserId = payload.twitchUserId?.trim() ?? '';
   const proposal = await env.DB.prepare(`SELECT award_title, recipient FROM custom_award_proposals
     WHERE twitch_user_id = ? AND status = 'valid'`).bind(twitchUserId).first<{ award_title: string; recipient: string }>();
@@ -466,6 +498,10 @@ async function selectCustomAward(request: Request, env: Env) {
   const recipient = customAwardText(payload.recipient ?? proposal.recipient, 'Кому вручить', 120);
   const timestamp = now();
   await env.DB.batch([
+    // Editing the current wording keeps the images. Changing the winner clears the old set.
+    showcase ? setSetting(env, 'custom_award_showcase', JSON.stringify(showcase), timestamp)
+      : env.DB.prepare(`DELETE FROM settings WHERE key = 'custom_award_showcase'
+          AND NOT EXISTS (SELECT 1 FROM custom_award_selection WHERE id = 1 AND twitch_user_id = ?)`).bind(twitchUserId),
     env.DB.prepare(`INSERT INTO custom_award_selection (id, twitch_user_id, award_title, recipient, selected_at, selected_by)
       VALUES (1, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET twitch_user_id = excluded.twitch_user_id, award_title = excluded.award_title,
@@ -589,6 +625,52 @@ async function updateCandidate(request: Request, env: Env, id: string) {
     setSetting(env, 'results_dirty', '1', timestamp),
   ]);
   return json({ ok: true });
+}
+
+async function transferChatter(request: Request, env: Env) {
+  const admin = await requireAdmin(request, env);
+  requireCsrf(request, admin);
+  await rateLimit(env, admin.sessionHash, 'moderation', 120);
+  const { from, to, voteId, sourceCount, targetCount, reason } = await body<{
+    from: string; to: string; voteId?: number; sourceCount: number; targetCount: number; reason: string;
+  }>(request);
+  if (!from || !to || typeof from !== 'string' || typeof to !== 'string' || from === to ||
+      !Number.isSafeInteger(sourceCount) || sourceCount < 1 || !Number.isSafeInteger(targetCount) || targetCount < 0 ||
+      (voteId !== undefined && (!Number.isSafeInteger(voteId) || voteId < 1)) ||
+      typeof reason !== 'string' || !reason.trim() || reason.length > 240) {
+    throw new ApiError(400, 'Проверьте ники и причину переноса.', 'invalid_transfer');
+  }
+  const timestamp = now();
+  const operation = randomToken(16);
+  // D1 batch is atomic. Only the audit row for this operation can authorize the two writes.
+  // Keep the original choice here: vote_history counts changes made by the voter.
+  const audit = `SELECT details FROM moderation_actions WHERE id = (SELECT MAX(id) FROM moderation_actions)
+    AND action = 'chatter_transfer' AND json_extract(details, '$.operation') = ?`;
+  const [, moved] = await env.DB.batch([
+    env.DB.prepare(`
+      INSERT INTO moderation_actions (action, reason, comment, details, created_at, admin_twitch_user_id)
+      SELECT 'chatter_transfer', ?, '@' || a.twitch_login || ' → @' || b.twitch_login || ' · ' || COUNT(*),
+        json_object('operation', ?, 'from', a.id, 'to', b.id, 'voteIds', json_group_array(v.id)), ?, ?
+      FROM candidates a JOIN candidates b ON b.id = ?
+      JOIN votes v ON v.candidate_id = a.id AND v.nomination_id = 'chatter' AND v.status = 'valid'
+      WHERE a.id = ? AND a.nomination_id = 'chatter' AND b.nomination_id = 'chatter'
+        AND a.enabled = 1 AND b.enabled = 1 AND b.twitch_user_id IS NOT NULL
+        AND (SELECT value FROM settings WHERE key = 'voting_status') = 'closed'
+        AND (? IS NULL OR v.id = ?)
+        AND (SELECT COUNT(*) FROM votes WHERE candidate_id = a.id AND status = 'valid') = ?
+        AND (SELECT COUNT(*) FROM votes WHERE candidate_id = b.id AND status = 'valid') = ?
+      GROUP BY a.id, b.id
+      HAVING COUNT(*) = ? AND MAX(v.twitch_user_id = b.twitch_user_id) = 0
+    `).bind(reason.trim(), operation, timestamp, admin.twitchUserId, to, from, voteId ?? null,
+      voteId ?? null, sourceCount, targetCount, voteId === undefined ? sourceCount : 1),
+    env.DB.prepare(`UPDATE votes SET candidate_id = ?, updated_at = ?
+      WHERE id IN (SELECT value FROM json_each((${audit}), '$.voteIds'))`).bind(to, timestamp, operation),
+    env.DB.prepare(`UPDATE settings SET value = '1', updated_at = ?
+      WHERE key = 'results_dirty' AND EXISTS (${audit})`).bind(timestamp, operation),
+  ]);
+  if (!moved.meta.changes) throw new ApiError(409,
+    'Перенос отменён. Проверьте статус голосования, число голосов и отсутствие голоса за себя.', 'transfer_conflict');
+  return json({ ok: true, moved: moved.meta.changes });
 }
 
 async function finalizeResults(request: Request, env: Env) {
@@ -730,7 +812,7 @@ async function ceremonyReadiness(env: Env, request: Request) {
   const winners = problems.length ? [] : (await env.DB.prepare(`SELECT e.nomination_id AS nominationId, e.candidate_id AS candidateId,
     c.name, c.image_url AS imageUrl FROM result_entries e JOIN candidates c ON c.id = e.candidate_id
     WHERE e.snapshot_id = ? AND e.is_winner = 1 ORDER BY e.nomination_id`).bind(snapshotId).all()).results;
-  if (!problems.length && customWinner) winners.push({ nominationId: 'custom-award', imageUrl: '', ...customWinner });
+  if (!problems.length && customWinner) winners.push({ nominationId: 'custom-award', ...await readShowcase(env), ...customWinner });
   const noWinners = problems.length ? [] : (await env.DB.prepare(`SELECT x.nomination_id AS nominationId, n.title, x.reason
     FROM ceremony_exceptions x JOIN nominations n ON n.id = x.nomination_id
     WHERE x.snapshot_id = ? AND x.status = 'no_winner' ORDER BY n.sort_order`).bind(snapshotId).all()).results;
@@ -801,7 +883,7 @@ async function adminResults(request: Request, env: Env) {
     WHERE n.enabled = 1 GROUP BY n.id, c.id
     HAVING n.id <> 'chatter' OR COUNT(v.id) > 0
     ORDER BY n.sort_order, voteCount DESC, c.sort_order`).all();
-  return json({ snapshot, dirty: await setting(env, 'results_dirty') === '1', entries: snapshotId ? await snapshotResults(env, snapshotId) : [], liveEntries: live.results, customAward, readiness: await ceremonyReadiness(env, request) });
+  return json({ snapshot, dirty: await setting(env, 'results_dirty') === '1', entries: snapshotId ? await snapshotResults(env, snapshotId) : [], liveEntries: live.results, customAward: customAward ? { ...customAward, ...await readShowcase(env) } : null, readiness: await ceremonyReadiness(env, request) });
 }
 
 async function ceremonyResults(request: Request, env: Env) {
@@ -847,7 +929,7 @@ async function publicResults(env: Env) {
       JOIN users u ON u.twitch_user_id = s.twitch_user_id WHERE s.id = 1`).first<Record<string, unknown>>();
     if (custom) nominations.push({
       id: 'custom-award', title: 'Ваша номинация', description: custom.awardTitle, totalVotes: 0,
-      entries: [{ candidateId: custom.candidateId, name: custom.candidateName, imageUrl: '', votes: 0, percent: 0, rank: 1, isWinner: true, awardTitle: custom.awardTitle, authorLogin: custom.authorLogin }],
+      entries: [{ candidateId: custom.candidateId, name: custom.candidateName, ...await readShowcase(env), votes: 0, percent: 0, rank: 1, isWinner: true, awardTitle: custom.awardTitle, authorLogin: custom.authorLogin }],
     });
   }
   return json({ published: nominations.length > 0, nominations });

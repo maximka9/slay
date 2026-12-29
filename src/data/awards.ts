@@ -1,6 +1,8 @@
 export type Media = { src: string; alt?: string; type?: 'image' | 'video'; poster?: string };
 export type VideoAsset = { src: string; label: string };
+export type AwardCard = { awardTitle: string; recipient: string; imageUrl: string };
 export type Nominee = {
+  mentions?: AwardCard[];
   id: string;
   name: string;
   media?: Media;

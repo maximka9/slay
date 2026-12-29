@@ -1,3 +1,4 @@
+import { AudienceAwards, type AwardCard } from '../components/AudienceAwards';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, LockKeyhole, Trophy as TrophyIcon } from 'lucide-react';
@@ -11,7 +12,7 @@ import { VideoPlayerModal } from '../components/VideoPlayerModal';
 import { api } from '../lib/api';
 import { votesLabel } from '../lib/plural';
 
-type PublishedEntry = { candidateId: string; name: string; imageUrl: string; votes: number; percent: number; rank: number; isWinner: boolean; awardTitle?: string; authorLogin?: string };
+type PublishedEntry = { candidateId: string; name: string; imageUrl: string; votes: number; percent: number; rank: number; isWinner: boolean; awardTitle?: string; authorLogin?: string; mentions?: AwardCard[] };
 type PublishedNomination = { id: string; title: string; description: string; totalVotes: number; entries: PublishedEntry[] };
 type PublishedResults = { published: boolean; nominations: PublishedNomination[] };
 
@@ -35,6 +36,13 @@ export function Results() {
   return <Layout><main className="results-page"><div className="eyebrow">ВЫБОР КОМЬЮНИТИ / 2026</div><h1 className="sport-title">НАШИ <em>ПОБЕДИТЕЛИ</em></h1><p className="page-intro">Опубликованные результаты CAMCA63 AWARDS 2026.</p>{results.nominations.map(nomination => {
     const staticCategory = awards.categories.find(category => category.id === nomination.id) ?? { id: nomination.id, title: nomination.title, intro: nomination.description, kind: 'frame' as const, icon: 'sparkles' as const, nominees: [], winnerId: null };
     const winnerEntry = nomination.entries.find(entry => entry.isWinner); const winner = winnerEntry ? nomineeFor(winnerEntry) : null;
+    if (nomination.id === 'custom-award' && winnerEntry) {
+      return <section className="result-category" key={nomination.id}>
+        <h2>{nomination.title}</h2>
+        <AudienceAwards awardTitle={winnerEntry.awardTitle || nomination.description} recipient={winnerEntry.name}
+          imageUrl={winnerEntry.imageUrl} authorLogin={winnerEntry.authorLogin} mentions={winnerEntry.mentions} />
+      </section>;
+    }
     return <section className="result-category" key={nomination.id}><h2>{nomination.title}</h2><p>{nomination.description}</p>{winner && winnerEntry ? <div className="result-winner"><div className="result-winner-media"><MediaView nominee={winner} contain={staticCategory.kind === 'poster'} playable /></div><div><span className="eyebrow"><TrophyIcon size={17} /> {winnerEntry.awardTitle || 'ПОБЕДИТЕЛЬ'}</span><h3>{winner.name}</h3><p>{nomination.id === 'custom-award' ? winnerEntry.authorLogin ? `Предложил: @${winnerEntry.authorLogin}` : 'Награда от зрителя' : `${votesLabel(winnerEntry.votes)} · ${winnerEntry.percent.toLocaleString('ru-RU')}%`}</p></div></div> : <p className="result-pending">Победитель ещё не опубликован</p>}
       <h3 className="nominees-label">Итоговый рейтинг · {votesLabel(nomination.totalVotes)}</h3><div className="published-ranking">{nomination.entries.map(entry => <div key={entry.candidateId} className={entry.isWinner ? 'winner' : ''}><b>{entry.rank}</b><span>{entry.name}</span><i><em style={{ width: `${entry.percent}%` }} /></i><strong>{entry.votes} · {entry.percent.toLocaleString('ru-RU')}%</strong></div>)}</div>
       <div className="archive-nominees">{nomination.entries.map((entry, index) => <NomineeCard nominee={nomineeFor(entry)} category={staticCategory} index={index} key={entry.candidateId} playable onOpen={nominee => setViewer({ category: staticCategory, nominee })} />)}</div>
