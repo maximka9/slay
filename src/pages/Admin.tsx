@@ -76,6 +76,7 @@ type CeremonyProblem = {
   message: string;
 };
 type AdminResults = {
+  secondPhoto?: string;
   snapshot: {
     id: string;
     revision: number;
@@ -160,6 +161,7 @@ const auditLabels: Record<string, string> = {
   custom_award_excluded: 'Предложение исключено',
   custom_award_valid: 'Предложение восстановлено',
   candidate_create: 'Кандидат добавлен',
+  chatter_photo: 'Чаттер года',
   chatter_transfer: 'Исправлен выбор в «Чаттере года»',
   candidate_update: 'Кандидат изменён',
   nomination_update: 'Номинация изменена',
@@ -961,6 +963,36 @@ export function Admin() {
                 скрыты. Один зритель может вписать ник не больше 2 раз. После закрытия можно перенести все учтённые голоса или исправить один в таблице голосов.
               </p>
             </div>
+          </div>
+          <div className="audience-import">
+            <label>Фото второго места · WebP до 145 КБ
+              <input type="file" accept="image/webp" disabled={busy !== ''} onChange={async event => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = '';
+                if (!file) return;
+                if (file.size > 145 * 1024 || file.type !== 'image/webp') {
+                  setError('Выберите WebP до 145 КБ.');
+                  return;
+                }
+                if (!await dialog.confirm('Сохранить фото второго места? Если «Чаттер года» уже опубликован, фото будет видно зрителям сразу.')) return;
+                void act('second-photo', async () => {
+                  const imageUrl = await new Promise<string>((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => resolve(String(reader.result));
+                    reader.onerror = () => reject(new Error('Ошибка чтения файла.'));
+                    reader.readAsDataURL(file);
+                  });
+                  return mutation('/api/admin/chatter/photo', 'POST', csrf, { imageUrl });
+                }, 'Фото второго места сохранено.');
+              }} />
+            </label>
+            {results?.secondPhoto && <>
+              <img src={results.secondPhoto} alt="Фото второго места" style={{ width: 128, height: 128, objectFit: 'contain' }} />
+              <button className="compact-toggle" disabled={busy !== ''} onClick={async () => {
+                if (await dialog.confirm('Убрать фото второго места?')) void act('second-photo',
+                  () => mutation('/api/admin/chatter/photo', 'POST', csrf, { imageUrl: '' }), 'Фото убрано.');
+              }}>Убрать фото</button>
+            </>}
           </div>
           {chatterCandidates.length ? (
             <div className="chatter-admin-list">

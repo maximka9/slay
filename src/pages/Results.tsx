@@ -1,3 +1,4 @@
+import { ChatterSecond, winnerCaption } from '../components/WinnerDetails';
 import { AudienceAwards, type AwardCard } from '../components/AudienceAwards';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -13,7 +14,7 @@ import { api } from '../lib/api';
 import { votesLabel } from '../lib/plural';
 
 type PublishedEntry = { candidateId: string; name: string; imageUrl: string; votes: number; percent: number; rank: number; isWinner: boolean; awardTitle?: string; authorLogin?: string; mentions?: AwardCard[] };
-type PublishedNomination = { id: string; title: string; description: string; totalVotes: number; entries: PublishedEntry[] };
+type PublishedNomination = { secondPhoto?: string; id: string; title: string; description: string; totalVotes: number; entries: PublishedEntry[] };
 type PublishedResults = { published: boolean; nominations: PublishedNomination[] };
 
 function localResults(): PublishedResults {
@@ -37,6 +38,9 @@ export function Results() {
     const staticCategory = awards.categories.find(category => category.id === nomination.id) ?? { id: nomination.id, title: nomination.title, intro: nomination.description, kind: 'frame' as const, icon: 'sparkles' as const, nominees: [], winnerId: null };
     const winners = nomination.entries.filter(entry => entry.isWinner);
     const winnerEntry = winners[0];
+    const caption = winners.length ? winnerCaption(nomination.id, winners.map(nomineeFor)) : '';
+    const secondNames = nomination.id === 'chatter' && winners.length
+      ? nomination.entries.filter(e => e.rank === 2 && e.votes > 0).map(e => e.name) : [];
     if (nomination.id === 'custom-award' && winnerEntry) {
       return <section className="result-category" key={nomination.id}>
         <h2>{nomination.title}</h2>
@@ -56,6 +60,8 @@ export function Results() {
           </div>
         </div>
       )) : <p className="result-pending">Без победителя</p>}
+      {caption && <p className="result-caption">{caption}</p>}
+      {secondNames.length > 0 && <ChatterSecond names={secondNames} photo={nomination.secondPhoto} />}
       <h3 className="nominees-label">Итоговый рейтинг · {votesLabel(nomination.totalVotes)}</h3><div className="published-ranking">{nomination.entries.map(entry => <div key={entry.candidateId} className={entry.isWinner ? 'winner' : ''}><b>{entry.rank}</b><span>{entry.name}</span><i><em style={{ width: `${entry.percent}%` }} /></i><strong>{entry.votes} · {entry.percent.toLocaleString('ru-RU')}%</strong></div>)}</div>
       <div className="archive-nominees">{nomination.entries.map((entry, index) => <NomineeCard nominee={nomineeFor(entry)} category={staticCategory} index={index} key={entry.candidateId} playable onOpen={nominee => setViewer({ category: staticCategory, nominee })} />)}</div>
     </section>;

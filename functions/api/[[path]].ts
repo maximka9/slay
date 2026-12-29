@@ -61,6 +61,7 @@ async function route(context: ApiContext): Promise<Response> {
     const customAwardAction = path.match(/^\/api\/admin\/custom-awards\/([^/]+)$/);
     if (method === 'PATCH' && customAwardAction) return moderateCustomAward(request, env, param(customAwardAction[1]));
     if (method === 'PATCH' && path.startsWith('/api/admin/nominations/')) return updateNomination(request, env, param(path.slice('/api/admin/nominations/'.length)));
+    if (method === 'POST' && path === '/api/admin/chatter/photo') return saveSecondPhoto(request, env);
     if (method === 'POST' && path === '/api/admin/chatter/transfer') return transferChatter(request, env);
     if (method === 'POST' && path === '/api/admin/candidates') return createCandidate(request, env);
     if (method === 'PATCH' && path.startsWith('/api/admin/candidates/')) return updateCandidate(request, env, param(path.slice('/api/admin/candidates/'.length)));
@@ -457,16 +458,32 @@ async function moderateCustomAward(request: Request, env: Env, twitchUserId: str
 
 type Showcase = { imageUrl: string; mentions: { awardTitle: string; recipient: string; imageUrl: string }[] };
 
+function picture(value: string) {
+  const invalid = () => new ApiError(400, 'Выберите изображение WebP до 145 КБ.', 'invalid_photo');
+  const prefix = 'data:image/webp;base64,';
+  if (typeof value !== 'string' || value.length > 200000 || !value.startsWith(prefix)) throw invalid();
+  let raw: string;
+  try { raw = atob(value.slice(prefix.length)); } catch { throw invalid(); }
+  if (!raw.startsWith('RIFF') || raw.slice(8, 15) !== 'WEBPVP8') throw invalid();
+  return value;
+}
+
+async function saveSecondPhoto(request: Request, env: Env) {
+  const admin = await requireAdmin(request, env);
+  requireCsrf(request, admin);
+  const { imageUrl } = await body<{ imageUrl: string }>(request);
+  const value = imageUrl === '' ? '' : picture(imageUrl);
+  const timestamp = now();
+  await env.DB.batch([
+    setSetting(env, 'chatter_second_photo', value, timestamp),
+    env.DB.prepare('INSERT INTO moderation_actions (action, comment, created_at, admin_twitch_user_id) VALUES (?, ?, ?, ?)')
+      .bind('chatter_photo', value ? 'Фото второго места загружено' : 'Фото второго места убрано', timestamp, admin.twitchUserId),
+  ]);
+  return json({ ok: true });
+}
+
 function checkShowcase(input: Showcase): Showcase {
   const invalid = () => new ApiError(400, 'Нужны три упоминания и четыре изображения WebP.', 'invalid_showcase');
-  const picture = (value: string) => {
-    const prefix = 'data:image/webp;base64,';
-    if (typeof value !== 'string' || value.length > 200000 || !value.startsWith(prefix)) throw invalid();
-    let raw: string;
-    try { raw = atob(value.slice(prefix.length)); } catch { throw invalid(); }
-    if (!raw.startsWith('RIFF') || raw.slice(8, 15) !== 'WEBPVP8') throw invalid();
-    return value;
-  };
   if (!Array.isArray(input?.mentions) || input.mentions.length !== 3) throw invalid();
   return {
     imageUrl: picture(input.imageUrl),
@@ -858,12 +875,18 @@ async function adminResults(request: Request, env: Env) {
     WHERE n.enabled = 1 GROUP BY n.id, c.id
     HAVING n.id <> 'chatter' OR COUNT(v.id) > 0
     ORDER BY n.sort_order, voteCount DESC, c.sort_order`).all();
-  return json({ snapshot, dirty: await setting(env, 'results_dirty') === '1', entries: snapshotId ? await snapshotResults(env, snapshotId) : [], liveEntries: live.results, customAward: customAward ? { ...customAward, ...await readShowcase(env) } : null, readiness: await ceremonyReadiness(env, request) });
+  return json({ snapshot, secondPhoto: await setting(env, 'chatter_second_photo'), dirty: await setting(env, 'results_dirty') === '1', entries: snapshotId ? await snapshotResults(env, snapshotId) : [], liveEntries: live.results, customAward: customAward ? { ...customAward, ...await readShowcase(env) } : null, readiness: await ceremonyReadiness(env, request) });
 }
 
 async function ceremonyResults(request: Request, env: Env) {
   await requireAdmin(request, env);
-  return json(await ceremonyReadiness(env, request));
+  const result = await ceremonyReadiness(env, request);
+  if (!result.ready || !result.snapshotId) return json(result);
+  const second = await env.DB.prepare(`SELECT c.name FROM result_entries e JOIN candidates c ON c.id = e.candidate_id
+    WHERE e.snapshot_id = ? AND e.nomination_id = 'chatter' AND e.rank = 2 AND e.vote_count > 0
+    ORDER BY c.sort_order`).bind(result.snapshotId).all<{ name: string }>();
+  return json({ ...result, secondNames: second.results.map(row => row.name),
+    secondPhoto: await setting(env, 'chatter_second_photo') });
 }
 
 async function publicResults(env: Env) {
@@ -888,10 +911,13 @@ async function publicResults(env: Env) {
       percent: total ? Math.round(Number(row.voteCount) / total * 10_000) / 100 : 0, rank: row.rank, isWinner: row.isWinner === 1,
     })) };
   });
-  // «Чаттер»: публично только первые строки рейтинга (плюс все, кто делит первое место). totalVotes не пересчитываем.
+  // «Чаттер»: публично только первые строки рейтинга (плюс все, кто делит первое или второе место). totalVotes не пересчитываем.
   for (const nomination of nominations) {
     if (nomination.id !== 'chatter') continue;
-    nomination.entries = (nomination.entries as Array<{ rank: number }>).filter((entry, index) => index < CHATTER_PUBLIC_LIMIT || entry.rank === 1);
+    nomination.entries = (nomination.entries as Array<{ rank: number }>).filter((entry, index) => index < CHATTER_PUBLIC_LIMIT || entry.rank <= 2);
+    if ((nomination.entries as Array<{ rank: number }>).some(entry => entry.rank === 2)) {
+      nomination.secondPhoto = await setting(env, 'chatter_second_photo');
+    }
   }
   const customAwardPublished = await setting(env, 'custom_award_published') === '1'
     && Boolean(await env.DB.prepare(`SELECT 1 FROM result_publications

@@ -19,6 +19,7 @@ export type Category = {
   nominees: Nominee[];
   winnerId: string | null;
   sharedWinners?: Nominee[];
+  secondPlace?: { names: string[]; photo?: string };
   /** Для категорий без списка кандидатов, например «Чаттер года». */
   winner?: Nominee | null;
   votes?: Record<string, number>;
