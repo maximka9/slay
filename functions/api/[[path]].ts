@@ -10,8 +10,6 @@ type JsonObject = Record<string, unknown>;
 
 // «Чаттер года»: сколько раз один зритель может вписать ник (первый голос + изменения).
 const CHATTER_MAX_ENTRIES = 2;
-// «Чаттер года»: сколько строк рейтинга показывать публично.
-const CHATTER_PUBLIC_LIMIT = 10;
 
 async function oauthActorHash(request: Request, env: Env) {
   const networkSignal = request.headers.get('CF-Connecting-IP') ?? request.headers.get('x-forwarded-for') ?? 'local';
@@ -904,15 +902,14 @@ async function publicResults(env: Env) {
   const nominations: Array<Record<string, unknown>> = [...new Set(rows.results.map(row => String(row.nominationId)))].map(id => {
     const entries = rows.results.filter(row => row.nominationId === id);
     const total = entries.reduce((sum, row) => sum + Number(row.voteCount), 0);
-    return { id, title: entries[0].nominationTitle, description: entries[0].description, totalVotes: total, entries: entries.map(row => ({
-      candidateId: row.candidateId, name: row.candidateName, imageUrl: row.imageUrl, votes: row.voteCount,
+    return { id, title: entries[0].nominationTitle, description: entries[0].description,
+      entries: entries.filter(row => Number(row.rank) <= 3 && Number(row.voteCount) > 0).map(row => ({
+      candidateId: row.candidateId, name: row.candidateName, imageUrl: row.imageUrl,
       percent: total ? Math.round(Number(row.voteCount) / total * 10_000) / 100 : 0, rank: row.rank, isWinner: row.isWinner === 1,
     })) };
   });
-  // «Чаттер»: публично только первые строки рейтинга (плюс все, кто делит первое или второе место). totalVotes не пересчитываем.
   for (const nomination of nominations) {
     if (nomination.id !== 'chatter') continue;
-    nomination.entries = (nomination.entries as Array<{ rank: number }>).filter((entry, index) => index < CHATTER_PUBLIC_LIMIT || entry.rank <= 2);
     if ((nomination.entries as Array<{ rank: number }>).some(entry => entry.rank === 2)) {
       nomination.secondPhoto = await setting(env, 'chatter_second_photo');
     }
@@ -927,8 +924,8 @@ async function publicResults(env: Env) {
       JOIN custom_award_proposals p ON p.twitch_user_id = s.twitch_user_id AND p.status = 'valid'
       JOIN users u ON u.twitch_user_id = s.twitch_user_id WHERE s.id = 1`).first<Record<string, unknown>>();
     if (custom) nominations.push({
-      id: 'custom-award', title: 'Ваша номинация', description: custom.awardTitle, totalVotes: 0,
-      entries: [{ candidateId: custom.candidateId, name: custom.candidateName, ...await readShowcase(env), votes: 0, percent: 0, rank: 1, isWinner: true, awardTitle: custom.awardTitle, authorLogin: custom.authorLogin }],
+      id: 'custom-award', title: 'Ваша номинация', description: custom.awardTitle,
+      entries: [{ candidateId: custom.candidateId, name: custom.candidateName, ...await readShowcase(env), percent: 0, rank: 1, isWinner: true, awardTitle: custom.awardTitle, authorLogin: custom.authorLogin }],
     });
   }
   return json({ published: nominations.length > 0, nominations });

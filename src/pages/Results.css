@@ -13,16 +13,28 @@
 }
 .results-index a:is(:hover,:focus-visible) { border-color: var(--cyan); background: #231942; }
 .results-index span { color: #73eee6; font-size: 15px; font-weight: 700; }
-.results-index strong { font: italic 900 clamp(21px,2vw,30px)/1.12 'Exo 2',sans-serif; overflow-wrap: anywhere; }
 .results-page .result-category { scroll-margin-top: 20px; }
-.results-page .published-ranking span { overflow-wrap: anywhere; min-width: 0; }
 @media(max-width: 900px) { .results-index { grid-template-columns: repeat(2,minmax(0,1fr)); } }
 @media(max-width: 620px) {
   .results-index { grid-template-columns: 1fr; gap: 8px; }
   .results-index a { padding: 14px 16px; gap: 6px; }
-  .results-page .result-winner { flex-direction: column; align-items: start; gap: 18px; }
-  .results-page .published-ranking > div { grid-template-columns: 22px minmax(0,1fr) auto; gap: 6px; }
-  .results-page .published-ranking i { display: none; }
-  .results-page .published-ranking strong { font-size: 14px; }
   .publish-results .button { width: 100%; }
+}
+
+.results-place {
+  display: grid; grid-template-columns: 2ch 56px minmax(0,1fr) auto; align-items: center;
+  gap: 16px; padding: 12px 20px; margin-top: 6px; background: #111422;
+  font-size: clamp(17px,1.5vw,23px); font-weight: 700; font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere; border-left: 3px solid #625083;
+}
+.results-place[data-rank="1"] { background: linear-gradient(105deg,#103235,#101825); border-color: var(--cyan); }
+.results-place b { color: #cbb2ff; text-align: center; }
+.results-place[data-rank="1"] :is(b,strong) { color: var(--cyan); }
+.results-place img { width: 100%; height: 56px; object-fit: contain; }
+.results-place button { font: inherit; color: inherit; background: none; border: 0; padding: 0; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.results-place button:is(:hover,:focus-visible), .results-place svg { color: var(--cyan); }
+.results-place strong { white-space: nowrap; }
+@media(max-width: 620px) {
+  .results-place { grid-template-columns: 1ch 36px minmax(0,1fr) auto; gap: 8px; padding: 10px 8px; font-size: 15px; }
+  .results-place img { height: 36px; }
 }
