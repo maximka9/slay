@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useLocation } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { Check, ChevronRight, LogIn, LogOut, Play, ShieldCheck, Sparkles, Vote as VoteIcon } from 'lucide-react';
 import { awards, type Category, type Nominee } from '../data/awards';
 import { Layout } from '../components/Layout';
@@ -180,7 +180,9 @@ export function Vote() {
   const statusText = data.voting.status === 'open' ? 'ГОЛОСОВАНИЕ ОТКРЫТО' : data.voting.status === 'closed' ? 'ГОЛОСОВАНИЕ ЗАКРЫТО' : 'ИДЁТ ПОДГОТОВКА';
 
   return <Layout><main className="vote-page">
-    <section className="vote-hero"><div><div className="eyebrow"><VoteIcon size={16} /> ВЫБОР КОМЬЮНИТИ</div><h1>CAMCA63 <em>AWARDS 2026</em></h1><p>Выбор комьюнити. Определи лучшие моменты, игры и участников года.</p></div>
+    <section className="vote-hero"><div><div className="eyebrow"><VoteIcon size={16} /> ВЫБОР КОМЬЮНИТИ</div><h1>CAMCA63 <em>AWARDS 2026</em></h1> {data.voting.status === 'closed'
+      ? <Link className="button primary" to="/results">Смотреть итоги <ChevronRight size={18} /></Link>
+      : <p>Выбор комьюнити. Определи лучшие моменты, игры и участников года.</p>}</div>
       <div className="voting-profile">{auth.authenticated && auth.user ? <><img src={auth.user.avatarUrl} alt="" /><div><b>{auth.user.displayName}</b><span>@{auth.user.login}</span></div><button onClick={() => void auth.logout().catch(() => setError('Не удалось выйти. Обновите страницу и попробуйте ещё раз.'))}><LogOut size={16} /> Выйти</button></> : <><ShieldCheck size={28} /><div><b>Голосуй своим аккаунтом</b><span>Twitch ID защищает от повторных голосов</span></div><a className="button primary" href={auth.loginUrl('/vote')}><LogIn size={17} /> Войти через Twitch</a></>}</div>
     </section>
     <section className="vote-status-panel"><div className={`vote-status ${data.voting.status}`}><span className="status-dot" />{statusText}</div><div className="vote-progress"><b>Заполнено {completed} из {data.nominations.length} номинаций</b><span><i style={{ width: `${data.nominations.length ? completed / data.nominations.length * 100 : 0}%` }} /></span></div></section>
